@@ -35,6 +35,13 @@ test('SSE response scopes, timing, search, copy, split view and errors', async t
     flow(3,{events,frames:[frames[0],{at_ms:902,parts:1,error:'invalid_json'}]}),
     flow(4,{events,frames:many}), flow(5,sse),
   ];
+  const example=JSON.parse(rows[4].data);
+  Object.assign(example,{test_account:true,error_fields:['result']});
+  example.sse.footer.result=17;
+  footer.result=17;
+  rows[4].action='route';
+  rows[4].rule='lab';
+  rows[4].data=JSON.stringify(example);
   await page.route('**/*',route=>{
     const url = new URL(route.request().url());
     if(url.pathname==='/api/flows'){
@@ -52,6 +59,8 @@ test('SSE response scopes, timing, search, copy, split view and errors', async t
     return JSON.parse(await page.evaluate(()=>window.copied));
   }
   await page.click('#row-5');
+  assert.match(await page.locator('#route').textContent(),/测试账号/);
+  assert.match(await page.locator('#notice').textContent(),/业务码 17/);
   assert.deepEqual(await copy(),frames.map(f=>f.data));
   await btn(0).click();
   assert.deepEqual(await copy(),frames[0].data);

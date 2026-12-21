@@ -58,14 +58,21 @@ function methodClass(m) {
 }
 const methodBadge = r => el('span',methodClass(r.method),r.method);
 const failed = r => r.status >= 400 || !r.status || r.error || r.action === 'blocked' || r.issue;
+function businessCode(detail,obj) {
+  for(const key of [...(detail.error_fields||[]),'error_code','errno']){
+    if(obj?.[key]!=null)return obj[key];
+  }
+}
 function issueOf(detail) {
   const s = detail.sse;
   const payloads = s ? s.frames.map(f=>f.data) : [detail.response?.body];
   for (const obj of payloads) {
-    const code=obj?.error_code ?? obj?.errno;
+    const code=businessCode(detail,obj);
     if(['string','number'].includes(typeof code) && String(code)!=='0' && String(code)!=='')
       return '业务码 '+String(code).slice(0,40);
   }
+  const footerCode=businessCode(detail,s?.footer);
+  if(footerCode!=null && String(footerCode)!=='0')return '业务码 '+String(footerCode).slice(0,40);
   return s?.incomplete || s?.frames.some(f=>f.error) ? '分帧异常' : '';
 }
 function statusBadge(r) {
@@ -366,6 +373,7 @@ function inspect(row) {
   const route=$('route');
   route.hidden=!row.rule && !data.target && row.action==='forward';
   const via=[...(row.badges.length?row.badges:[actions[row.action]||row.action]),row.rule];
+  if(data.test_account)via.push('测试账号');
   if(data.effects?.file)via.push(data.effects.file);
   if(data.target)via.push(data.target);
   if(data.peer && data.target)via.push(data.peer.join(':'));
@@ -380,8 +388,6 @@ function inspect(row) {
   if(s?.edit_skipped)hints.push('已跳过改写 · '+s.edit_skipped);
   if(s?.frames.some(f=>f.error))hints.push('有业务帧解析失败');
   if(row.issue.startsWith('业务码'))hints.push(row.issue);
-  if(s?.footer?.error_code!=null && String(s.footer.error_code)!=='0')
-    hints.push('结束信息 error_code '+String(s.footer.error_code).slice(0,40));
   $('notice').hidden=!hints.length;
   $('notice').textContent=hints.join(' · ');
   $('notice').classList.toggle('bad',!!(row.error||row.issue));
@@ -427,7 +433,7 @@ function drawPanes() {
       const log={'命中规则':fx.rule,'处理方式':selected.badges.join(' · ')||actions[fx.action]};
       if(fx.file)log['本地文件']=fx.file;
       if(fx.upstream===false)log['访问上游']=false;
-      if(fx.remote)log['远程映射']={目标:fx.remote,地址:fx.destination};
+      if(fx.remote)log['远程映射']={目标:fx.remote,地址:fx.destination,测试账号:!!data.test_account};
       if(fx.delay_ms)log['延迟毫秒']=fx.delay_ms;
       if(fx.script)log['脚本步骤']=fx.script;
       if(fx.replace?.length)log['替换路径']=fx.replace;

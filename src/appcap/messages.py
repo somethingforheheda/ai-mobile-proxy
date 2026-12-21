@@ -182,29 +182,45 @@ def edit_request(req: http.Request, edits: Request):
 
 
 def route_request(
-    req: http.Request, target: Target, redactor: Redactor | None = None
+    req: http.Request, target: Target, redactor: Redactor | None = None, forward_params=()
 ):
     # Never relay ambient session credentials to a different machine.
     hidden = redactor.hidden if redactor else sensitive
+    unsafe = redactor.unsafe if redactor else sensitive_value
+    flat = {name for name in forward_params if "." not in name}
+
+    def blocked(key):
+        return hidden(key) and key not in flat
 
     if (
         req.trailers
-        or sensitive_value(req.path)
-        or any(hidden(k) or sensitive_value(v) for k, v in req.query.items(multi=True))
+        or unsafe(req.path)
+        or any(blocked(k) or unsafe(v) for k, v in req.query.items(multi=True))
     ):
         raise ValueError("unsafe query or trailers")
     if req.raw_content:
         body = decode(req)
         if media_type(req) == FORM:
             pairs = parse_qsl(body.decode("utf-8"), keep_blank_values=True)
-            if any(hidden(k) or sensitive_value(v) for k, v in pairs):
+            if any(blocked(k) or unsafe(v) for k, v in pairs):
                 raise ValueError("protected form")
         else:
             payload = parse_json(body)
-            if protected(payload, hidden):
+            # Only exempt an integer/nullable filter at its exact JSON path.
+            # Inspect a parsed copy without changing the transmitted bytes.
+            for name in forward_params:
+                if "." not in name:
+                    continue
+                *parents, leaf = name.split(".")
+                node = payload
+                for key in parents:
+                    node = node.get(key) if isinstance(node, dict) else None
+                if isinstance(node, dict) and type(node.get(leaf)) in (int, type(None)):
+                    node.pop(leaf, None)
+            if protected(payload, blocked, unsafe):
                 raise ValueError("protected JSON")
     for k, v in list(req.headers.items(multi=True)):
-        if hidden(k) or sensitive_value(v):
+        if hidden(k) or unsafe(v):
             req.headers.pop(k, None)
     host_header = req.host_header or req.host
     req.scheme, req.host, req.port = target.scheme, target.ip, target.port

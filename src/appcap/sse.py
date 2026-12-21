@@ -6,6 +6,7 @@ import re
 import time
 import zlib
 
+from .config import Footer
 from .messages import parse_json
 from .transforms import differences, run_script
 from .queries import pointer
@@ -32,7 +33,8 @@ def replace_fields(value, edits):
 class EventStream:
     """Observe without delaying any bytes. Only an explicit edit waits for a frame."""
 
-    def __init__(self, options, started, redactor, limit, encoding="identity"):
+    def __init__(self, options, started, redactor, limit, encoding="identity", *, footer=None):
+        self.footer = footer or Footer()
         self.options = options
         self.started = started
         self.redactor = redactor
@@ -97,14 +99,14 @@ class EventStream:
         if not self.options.end_marker or not frames:
             return False
         last = frames[-1].get("data")
-        if not isinstance(last, dict) or last.get("complete") is not True:
+        if not isinstance(last, dict) or last.get(self.footer.complete) is not True:
             return False
         try:
             footer = parse_json((self.event + self.line).decode("utf-8"))
-            required = {"error_code", "message", "trace_id"}
+            required = {self.footer.code, self.footer.message, self.footer.trace}
             if not isinstance(footer, dict) or not required.issubset(footer):
                 return False
-            if "trace_id" in last and last["trace_id"] != footer["trace_id"]:
+            if self.footer.trace in last and last[self.footer.trace] != footer[self.footer.trace]:
                 return False
             json.dumps(footer, ensure_ascii=False).encode()
             self.info["footer"] = self.redactor.clean(footer)

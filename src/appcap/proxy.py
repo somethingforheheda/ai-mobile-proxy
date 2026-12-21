@@ -56,10 +56,14 @@ class Capture:
     def __init__(self, rules: RuleFile, store: Store, devices, ready):
         self.rules, self.store, self.devices = rules, store, devices
         self.profile: Profile = rules.profile
-        self.redactor = Redactor(self.profile.redact)
-        self.snapshot_redactor = Redactor(
-            [*self.profile.redact, "query", "device_id"]
-        )
+        fields = set(self.profile.redact)
+        for target in self.profile.targets.values():
+            fields.update(name.split(".")[-1] for name in target.allowed_params)
+            if target.test_account:
+                fields.update(target.test_account.headers)
+        self.redactor = Redactor(fields, self.profile.secret_names)
+        fields.update(["query", "device_id", *self.profile.snapshot_fields])
+        self.snapshot_redactor = Redactor(fields, self.profile.secret_names)
         self.streams = {}
         self.curl_copies = None
         self.before_curl = {}
@@ -209,7 +213,14 @@ class Capture:
                     return
                 if rule.route:
                     target = self.profile.targets[rule.route]
-                    route_request(req, target, self.redactor)
+                    route_request(req, target, self.redactor, rule.forward_params)
+                    if rule.use_test_account:
+                        account = target.test_account
+                        if any(req.query.get_all(k) != [v] for k, v in account.query.items()):
+                            raise ValueError("ambiguous account scope")
+                        for name, value in account.headers.items():
+                            req.headers[name] = value
+                        meta["test_account"] = True
                     meta["target"] = rule.route
                 if rule.sse:
                     if rule.sse.script:
@@ -245,12 +256,14 @@ class Capture:
             resp.headers.pop("set-cookie", None)
         if media_type(resp) != "text/event-stream" or "edits" in meta or meta["action"] == "mock":
             return
+        options = meta.get("sse_options") or SSE()
         stream = EventStream(
-            meta.get("sse_options") or SSE(),
+            options,
             flow.request.timestamp_start,
             self.snapshot_redactor,
             self.profile.capture_bytes,
             resp.headers.get("content-encoding", "identity").lower(),
+            footer=self.profile.sse_footers.get(options.end_marker),
         )
         if stream.modify:
             for key in ("content-length", "etag", "digest", "content-md5", "content-digest"):
@@ -307,6 +320,10 @@ class Capture:
                 "request": self._snapshot(flow.request),
                 "response": self._snapshot(flow.response) if flow.response else None,
             }
+            if meta.get("test_account"):
+                data["test_account"] = True
+            if self.profile.error_fields:
+                data["error_fields"] = self.profile.error_fields
             if stream:
                 stream.info["total_ms"] = summary["duration_ms"]
                 data["sse"] = stream.info
@@ -322,7 +339,12 @@ class Capture:
                 data["effects"] = trace(meta, data, self.snapshot_redactor)
             row = self.store.save(summary, data)
             if self.curl_copies is not None and summary["action"] != "blocked":
-                self.curl_copies.remember(row, before, flow.request)
+                current = flow.request
+                if meta.get("test_account"):
+                    current = current.copy()
+                    for name in self.profile.targets[meta["target"]].test_account.headers:
+                        current.headers.pop(name, None)
+                self.curl_copies.remember(row, before, current)
         except (ValueError, TypeError, RecursionError, OSError, sqlite3.Error) as exc:
             event("storage_failed", reason=type(exc).__name__)
 

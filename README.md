@@ -219,7 +219,80 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
 - `request`：可改 `method`、`path`、`headers`、`query`、`form`（URL 编码表单）、`json`（整体替换）、`json_merge`（嵌套更新）。后三者互斥。`null` 删除指定 Header / Query / 表单字段；对象合并按 RFC 7396，`null` 删键，数组整体替换。示例：`"json_merge":{"filters":{"kind":"photo","old":null}}`。签名请求改字段后可能失效，应让测试包与测试服务配合。
 - `response`：对后端的返回修改 `status`、`headers`、`json` 或 `json_merge`，可设 `delay_ms`（0～30000）。`mock` 则直接生成本地响应，不能和 `response`、`route` 或 `json_merge` 同用。顶层 `"enabled":false` 可暂时停用一条规则。
 - `route`：默认保留原 Host，目标上设置 `preserve_host: false` 可改用目标 IP 和端口。HTTPS 保留原域名的 SNI 和证书校验。内部测试 CA 用 `--upstream-ca /path/qa-bundle.pem`（代理信任后端，与手机信任代理是两个方向）。HTTP 只允许私网/回环，仅用于隔离测试数据；优先用 HTTPS。一个目标三元组（协议/IP/端口）只对应一个原始域名。
-- 通用请求改写禁止设置 UID、登录态、Cookie 和 Authorization。换机路由移除常见敏感头与响应 Set-Cookie，拒绝敏感 Query、敏感结构化正文及无法检查的非 JSON/表单正文。只用合成测试数据；脱敏是启发式过滤，不是防泄漏保证。
+- 通用请求改写禁止设置 UID、登录态、Cookie 和 Authorization。换机路由移除常见敏感头与响应 Set-Cookie，默认拒绝敏感 Query、敏感结构化正文及无法检查的非 JSON/表单正文。只用合成测试数据；脱敏是启发式过滤，不是防泄漏保证。
+
+### 按接口授权测试身份和业务参数
+
+下面的示例把一台测试设备的 `POST /api/catalog` 发往本机测试服务。示例服务需要自行启动，并约定如何验证测试身份。仅在获授权的隔离测试环境中使用合成数据。真实凭据只保存在本机受限的 profile 中，避免把它们写入规则、示例、截图和版本库。
+
+在 `local.qa.profile.json` 中声明授权范围。每个目标都可以单独设置 `allowed_params` 和 `test_account`，两项均可省略。
+
+```json
+{
+  "origins": ["https://search.demo.test"],
+  "targets": {
+    "lab": {
+      "origin": "https://search.demo.test",
+      "scheme": "http",
+      "ip": "127.0.0.1",
+      "port": 9081,
+      "preserve_host": false,
+      "allowed_params": ["keyword", "device_id", "filters.region.location"],
+      "test_account": {
+        "device": "tablet",
+        "method": "POST",
+        "path": "/api/catalog",
+        "query": {"channel": "demo"},
+        "headers": {"X-Test-Actor": "sample-reader"}
+      }
+    }
+  },
+  "error_fields": ["result"],
+  "sse_footers": {
+    "batch_done": {
+      "complete": "finished",
+      "code": "result",
+      "message": "detail",
+      "trace": "operation"
+    }
+  }
+}
+```
+
+在 `local.qa.rules.json` 中只选择本条规则需要的权限。
+
+```json
+{
+  "rules": [{
+    "name": "tablet-catalog",
+    "match": {
+      "origin": "https://search.demo.test",
+      "device": "tablet",
+      "method": "POST",
+      "path": "/api/catalog",
+      "query": {"channel": "demo"}
+    },
+    "route": "lab",
+    "use_test_account": true,
+    "forward_params": ["keyword", "device_id", "filters.region.location"],
+    "sse": {"end_marker": "batch_done"}
+  }]
+}
+```
+
+先执行以下校验。修改 profile 后需重启代理，规则文件支持热加载。
+
+```sh
+chmod 600 local.qa.profile.json
+.venv/bin/appcap validate --profile local.qa.profile.json --rules local.qa.rules.json
+```
+
+- 测试身份和参数例外仅支持私网或本机目标，需要精确限定设备、方法和路径，不能同时改写方法或路径。测试账号指定的查询条件必须逐项相符且每项只出现一次。换机会移除原有敏感头，只有开启 `use_test_account` 后才加入本地测试头。网页显示「测试账号」标志。改写后的 cURL 不包含这些测试头。
+- `forward_params` 必须是目标 `allowed_params` 的子集。普通名称按字段名匹配查询串、表单和 JSON。点分路径只匹配 JSON 内指定位置的整数或 null，适合与敏感字段同名的枚举筛选项。放行不改变请求正文，也不取消记录脱敏。凭据字段和包含可识别凭据的值仍会被拦截。
+- `redact` 扩展脱敏及换机检查。可用 `snapshot_fields` 仅扩展记录脱敏，或用 `secret_names` 增加禁止放行的自定义凭据名。原始 cURL 可能含手机端传来的敏感内容，请勿分享。
+- `sse_footers` 按结束标记配置尾部协议。上例在末帧含 `"finished":true` 时，将最后一个 `batch_done` 之后的完整 JSON（如 `{"result":0,"detail":"ok","operation":42}`）单独记录。若末帧也包含 `operation`，两者必须相等。未完成的帧、残缺 JSON 仍标为 `incomplete`。
+- `error_fields` 为网页指定业务码字段，按列表顺序查找，再回退到 `error_code` 和 `errno`。普通响应、SSE 业务帧和结束信息的非零业务码都会出现在异常请求中。
+
 
 ### AI 管理规则和查看改写
 

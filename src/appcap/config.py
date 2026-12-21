@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from .privacy import protected
+from .privacy import normalize, protected, sensitive
 
 Method = Literal["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
 Name = Annotated[str, Field(min_length=1, max_length=96)]
@@ -57,18 +57,56 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+class TestAccount(Model):
+    device: Name
+    method: Method
+    path: Name
+    query: dict[Name, str] = {}
+    headers: dict[Name, str] = Field(min_length=1, repr=False, exclude=True)
+
+    @model_validator(mode="after")
+    def check(self) -> Self:
+        check_path(self.path)
+        check_headers(self.headers)
+        if protected(self.query) or any(
+            not value or normalize(name) in {"cookie", "proxyauthorization"}
+            for name, value in self.headers.items()
+        ):
+            raise ValueError("测试身份应使用独立的测试服务请求头")
+        return self
+
+
+class Footer(Model):
+    complete: Name = "complete"
+    code: Name = "error_code"
+    message: Name = "message"
+    trace: Name = "trace_id"
+
+
 class Target(Model):
     origin: str
     ip: str
     scheme: Literal["http", "https"]
     port: Port
     preserve_host: bool = True
+    test_account: TestAccount | None = None
+    allowed_params: list[Name] = []
 
     @model_validator(mode="after")
     def check(self) -> Self:
         ip = IPv4Address(self.ip)
         if ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
             raise ValueError("目标必须是明确的联调机器 IPv4")
+        if (self.test_account or self.allowed_params) and not ip.is_private:
+            raise ValueError("测试身份和参数放行仅限私网或回环目标")
+        for name in self.allowed_params:
+            parts = name.split(".")
+            if len(parts) == 1 and normalize(name) in {"deviceid", "deviceuuid", "clientid"}:
+                continue
+            if len(parts) > 1 and parts[-1] == "location":
+                parts.pop()
+            if any(not part or sensitive(part) for part in parts):
+                raise ValueError("不可放行凭据或保留字段")
         if self.scheme == "http" and not ip.is_private:
             raise ValueError("明文联调只允许私网或本机")
         return self
@@ -80,6 +118,10 @@ class Profile(Model):
     unmatched: Literal["block", "forward", "passthrough"] = "block"
     app_tag: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,96}$")
     redact: list[Name] = []
+    snapshot_fields: list[Name] = []
+    secret_names: list[Name] = []
+    error_fields: list[Name] = []
+    sse_footers: dict[Name, Footer] = {}
     capture_text: bool = False
     capture_bytes: int = Field(default=1_048_576, ge=512, le=16_777_216)
     max_flows: int = Field(default=2000, ge=1, le=100_000)
@@ -89,9 +131,15 @@ class Profile(Model):
         addresses = {endpoint(x) for x in self.origins}
         if len(addresses) != len(self.origins):
             raise ValueError("origin 重复")
+        secrets = {normalize(k) for k in self.secret_names}
+        if "" in secrets:
+            raise ValueError("保密字段名不能为空")
         for target in self.targets.values():
             if target.origin not in self.origins:
                 raise ValueError("target.origin 不在 origins 中")
+            if any(secret in normalize(k) for name in target.allowed_params
+                   for k in name.split(".") for secret in secrets):
+                raise ValueError("保密字段不可加入放行列表")
             addr = (target.scheme, target.ip, target.port)
             if addr in addresses:
                 raise ValueError("联调目标地址重复，无法唯一确定原域名")
@@ -249,6 +297,8 @@ class Rule(Model):
     match: Match
     request: Request | None = None
     route: Name | None = None
+    use_test_account: bool = False
+    forward_params: list[Name] = []
     sse: SSE | None = None
     response: Response | None = None
     map_local: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,120}\.(json|txt|sse|png|jpeg|jpg|webp|gif)$")
@@ -256,6 +306,11 @@ class Rule(Model):
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if self.forward_params or self.use_test_account:
+            if not (self.route and self.match.path and self.match.method and self.match.device):
+                raise ValueError("放行参数或测试身份必须指定目标、设备、方法和精确路径")
+            if self.request and (self.request.path or self.request.method):
+                raise ValueError("指定放行范围后不可更换方法或路径")
         if self.map_local and (self.route or self.mock or self.response or self.sse):
             raise ValueError("本地映射不可与其他响应来源或改写混用")
         if self.mock and self.mock.script:
@@ -282,6 +337,16 @@ class Rules(Model):
                 route = profile.targets.get(rule.route)
                 if route is None or rule.match.origin != route.origin:
                     raise ValueError("route 未授权或与 origin 不对应")
+                if not set(rule.forward_params).issubset(route.allowed_params):
+                    raise ValueError("放行参数未获目标授权")
+                if rule.use_test_account:
+                    user, match = route.test_account, rule.match
+                    if not user or (
+                        (match.device, match.method, match.path) != (user.device, user.method, user.path)
+                        or not user.query.items() <= match.query.items()
+                        or rule.request and user.query.keys() & rule.request.query.keys()
+                    ):
+                        raise ValueError("测试身份与请求范围不一致")
             elif rule.enabled and not rule.mock and not rule.map_local and profile.unmatched == "block":
                 raise ValueError("block 模式的启用规则必须指定 mock、map_local 或 route")
 
