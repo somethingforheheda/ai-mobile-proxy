@@ -5,6 +5,7 @@ import json
 import threading
 import unittest
 from contextlib import closing
+from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -48,6 +49,26 @@ class WebTest(unittest.TestCase):
             },
             data,
         )
+
+    def test_workspace_and_footer_outside_filter_toolbar(self):
+        class Layout(HTMLParser):
+            depth = 0
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "div":
+                    self.depth += 1
+                if tag in ("main", "footer"):
+                    depths[tag] = self.depth
+
+            def handle_endtag(self, tag):
+                if tag == "div":
+                    self.depth -= 1
+
+        depths = {}
+        parser = Layout()
+        parser.feed(self.get("/")[2].decode())
+        parser.close()
+        self.assertEqual(depths, {"main": 0, "footer": 0})
 
     def test_local_only_assets_and_origin(self):
         self.assertEqual(self.addr[0], "127.0.0.1")

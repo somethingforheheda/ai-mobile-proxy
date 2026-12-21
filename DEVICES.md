@@ -87,6 +87,7 @@ async function checkAppCap(filesDir: string): Promise<number> {
 | --- | --- |
 | 没有任何记录 | 是否已出现 `ready`，手机 IP 是否变化，是否有 `device_denied`；检查电脑地址、防火墙、Wi-Fi 隔离、缓存、直连和 QUIC。 |
 | `client_tls_failed` | 确认项目 CA 指纹和调试构建信任配置。证书固定或双向 TLS 需应用团队提供正式支持的测试配置。 |
+| 开启 Wi-Fi 代理后登录页空白、静态资源失败 | 检查是否拦截了其他域名。按 README 第 2 节用 `--only-path` 仅抓指定接口，或在调试包内只给目标请求设置代理。 |
 | `upstream_tls_failed` | 核对联调机器端口、证书对原域名是否有效，检查 `--upstream-ca`。 |
 | 403 且没有记录 | `origin_denied` 或 `app_marker_required`，检查授权源的协议/端口、Host、标记头；不在范围内的请求不入库。 |
 | 403 且有记录 | `no_rule` 表示使用了 `block` 模式，检查方法、路径、设备标签和 Query，或切换为已授权的直通配置。 |

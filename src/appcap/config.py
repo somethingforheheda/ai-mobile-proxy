@@ -77,7 +77,7 @@ class Target(Model):
 class Profile(Model):
     origins: list[str] = Field(min_length=1)
     targets: dict[Name, Target] = {}
-    unmatched: Literal["block", "forward"] = "block"
+    unmatched: Literal["block", "forward", "passthrough"] = "block"
     app_tag: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9._-]{1,96}$")
     redact: list[Name] = []
     capture_text: bool = False

@@ -53,6 +53,19 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
 
 `init` 只新建 `local.profile.json` 和 `local.rules.json`，不覆盖；生成的是 `unmatched: "forward"` 和空规则，即放行并记录符合范围的请求。**不传 `--profile` / `--rules` 使用的是 `examples/` 下的离线样例**，其 `unmatched: "block"` 禁止回源。两种模式都拒绝未列出的域名、设备和不匹配的标记。系统 Wi-Fi 代理会影响别的应用，优先在测试包的网络层仅给指定域名设置代理。
 
+### 只抓指定接口，其他请求正常访问
+
+如果手机设置了 Wi-Fi 代理，登录页、图片和脚本可能来自其他域名。只调试部分接口时，在上面第 2 节用下面这条命令替换 `init`，然后照常校验并启动。
+
+```sh
+.venv/bin/appcap init --origin https://api.qa.example.test --only-path /api/catalog
+```
+
+- 可重复传入 `--only-path`。每个源和路径组合生成一条仅记录的规则。路径精确匹配，忽略查询串，例如 `/api/catalog?page=1` 会命中，`/api/catalog/detail` 不会。默认不限方法，按需在规则的 `match` 中加 `"method": "POST"`、设备或查询条件。
+- 已有配置时，将 profile 中的 `unmatched` 改为 `"passthrough"`，只保留想处理的启用规则，校验后重启代理。首条命中规则决定是否映射、Mock 或改写。若没有启用规则，就不会产生新记录。旧记录仍可查看。
+- 未命中规则的请求不做业务改写、不入库、不缓存 cURL。其他 HTTPS 域名走加密隧道。指定域名需要先解密 HTTPS 才能识别路径，同域其他接口仍需信任代理 CA。若需要这些接口也保持端到端加密，请在调试包中仅对指定请求设置代理。
+- 这种模式允许指定设备经本机代理访问其他站点。只在可信测试网络中使用，限制设备 IP，结束后恢复设备代理设置。若设置了 `app_tag`，命中规则的请求仍须携带正确标记。
+
 ## 3. AI 查询
 
 ```sh

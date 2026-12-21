@@ -65,6 +65,7 @@ class Capture:
         self.before_curl = {}
         self.session = uuid.uuid4().hex[:12]
         self.ready = ready
+        self.selective = self.profile.unmatched == "passthrough"
         self.origins = {endpoint(o): o for o in self.profile.origins}
         self.targets = {
             (t.scheme, t.ip, t.port): endpoint(t.origin)[1] for t in self.profile.targets.values()
@@ -81,14 +82,17 @@ class Capture:
 
     def http_connect(self, flow):
         req = flow.request
-        if ("https", req.host.lower(), req.port) not in self.origins:
+        if not self.selective and ("https", req.host.lower(), req.port) not in self.origins:
             flow.response = problem(403, "origin_denied")
 
     def tls_clienthello(self, data):
         # Don't decrypt a second, unrelated TLS name inside an allowed CONNECT.
         addr = data.context.server.address
         sni = data.client_hello.sni
-        if not addr or (sni and sni.lower() != addr[0].lower()):
+        if self.selective and addr and ("https", addr[0].lower(), addr[1]) not in self.origins:
+            # The client negotiates TLS directly with the original server.
+            data.ignore_connection = True
+        elif not addr or (sni and sni.lower() != addr[0].lower()):
             data.context.server.error = "SNI outside capture scope"
             data.ignore_connection = True
 
@@ -108,7 +112,7 @@ class Capture:
             # Connect to the IP, but verify the certificate for the original DNS name.
             if server.tls:
                 server.sni = self.targets[key]
-        elif key not in self.origins or self.profile.unmatched != "forward":
+        elif not self.selective and (key not in self.origins or self.profile.unmatched != "forward"):
             server.error = "upstream outside capture scope"
 
     def _snapshot(self, msg):
@@ -124,39 +128,56 @@ class Capture:
             return None
         if any(v.lower() not in accepted for v in req.headers.get_all("host")):
             return None
+        if self.selective and req.scheme == "http" and key not in self.origins:
+            return ""  # Valid plain HTTP outside the capture scope.
         return self.origins.get(key)
 
-    def request(self, flow):
-        # A hook exception should never turn an offline mock into a real request.
-        flow.response = problem(502, "request_failed")
+    def requestheaders(self, flow):
+        # Decide before reading the body. Keep the same rule until this request completes.
         req = flow.request
-        try:
-            origin = self._origin(req)
-            if not origin or flow.client_conn.peername[0] not in self.devices:
-                flow.response = problem(403, "origin_denied")
-                return
-            if self.profile.app_tag and req.headers.get_all(MARKER) != [self.profile.app_tag]:
-                flow.response = problem(403, "app_marker_required")
-                event("app_marker_required")
-                return
-            req.headers.pop(MARKER, None)
-            req.headers.pop("proxy-authorization", None)
-            original = self._snapshot(req)
-            meta = flow.metadata
-            meta["input"] = original
-            meta["origin"] = origin
-            meta["action"] = "blocked"
+        device = self.devices.get(flow.client_conn.peername[0])
+        origin = self._origin(req)
+        if origin is None or device is None:
+            flow.response = problem(403, "origin_denied")
+            return
+        tag = req.headers.get_all(MARKER)
+        req.headers.pop(MARKER, None)
+        req.headers.pop("proxy-authorization", None)
+        rule = None
+        if origin:
             try:
                 rules = self.rules.current()
             except (ValueError, OSError, RecursionError):
-                meta["error"] = "invalid_rules"
                 flow.response = problem(503, "invalid_rules")
                 event("invalid_rules", hint="运行 appcap validate 查看配置错误")
                 return
-            device = self.devices[flow.client_conn.peername[0]]
             rule = next(
                 (r for r in rules.rules if r.enabled and r.match.matches(origin, req, device)), None
             )
+        if self.selective and rule is None:
+            flow.metadata["passthrough"] = True
+            req.stream = True
+            return
+        if self.profile.app_tag and tag != [self.profile.app_tag]:
+            flow.response = problem(403, "app_marker_required")
+            event("app_marker_required")
+            return
+        flow.metadata.update(origin=origin, selected_rule=rule)
+
+    def request(self, flow):
+        meta = flow.metadata
+        if flow.response or meta.get("passthrough"):
+            return
+        # A hook exception should never turn an offline mock into a real request.
+        flow.response = problem(502, "request_failed")
+        if "selected_rule" not in meta:
+            return
+        req = flow.request
+        try:
+            rule = meta.pop("selected_rule")
+            original = self._snapshot(req)
+            meta["input"] = original
+            meta["action"] = "blocked"
             if not rule and self.profile.unmatched == "block":
                 meta["error"] = "no_rule"
                 flow.response = problem(403, "no_rule")
@@ -200,7 +221,12 @@ class Capture:
                         meta["script"] = rule.response.script
                     meta["edits"] = rule.response
                     meta["delay"] = rule.response.delay_ms
-            meta["action"] = "route" if "target" in meta else ("edit" if rule else "forward")
+            if "target" in meta:
+                meta["action"] = "route"
+            elif rule and (rule.request or rule.response or (rule.sse and (rule.sse.replace or rule.sse.script))):
+                meta["action"] = "edit"
+            else:
+                meta["action"] = "forward"
             flow.response = None
         except (ValueError, TypeError, OverflowError, RecursionError, KeyError) as exc:
             flow.metadata["error"] = "request_edit_failed"
@@ -210,6 +236,9 @@ class Capture:
     def responseheaders(self, flow):
         meta = flow.metadata
         resp = flow.response
+        if meta.get("passthrough"):
+            resp.stream = True
+            return
         if "input" not in meta:
             return
         if "target" in meta:

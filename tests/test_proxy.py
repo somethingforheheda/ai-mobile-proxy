@@ -190,6 +190,85 @@ class ProxyTest(unittest.TestCase):
         self.assertIn("海边日落", dest.read_text())
         self.assertNotIn("hidden-cookie", dest.read_text())
 
+    def test_only_path_init(self):
+        cmd = [sys.executable, "-m", "appcap", "init", "--origin", "https://api.example.test",
+               "--only-path", "/api/catalog", "--only-path", "/api/info"]
+        subprocess.run(cmd, cwd=self.root, check=True, capture_output=True)
+        profile = json.loads((self.root / "local.profile.json").read_text())
+        rules = json.loads((self.root / "local.rules.json").read_text())
+        self.assertEqual(profile["unmatched"], "passthrough")
+        self.assertEqual([r["match"]["path"] for r in rules["rules"]], ["/api/catalog", "/api/info"])
+        self.cli("validate", "--profile", str(self.root / "local.profile.json"),
+                 "--rules", str(self.root / "local.rules.json"))
+
+    def test_selective_http(self):
+        server = self.enterContext(backend(self.root))
+        origin = f"http://127.0.0.1:{server.server_port}"
+        self.profile.update(origins=[origin], targets={}, unmatched="passthrough")
+        self.rules = {"rules": [dict(name="only", match=dict(origin=origin, path="/catalog", method="POST"),
+                                     mock={"json": {"mocked": True}})]}
+        ready = self.start()
+        with closing(http.client.HTTPConnection("127.0.0.1", ready["port"], timeout=5)) as c:
+            status, body, _ = call(c, path=origin + "/catalog?page=1")
+            self.assertEqual(json.loads(body), {"mocked": True})
+            for path in ["/catalog/other", "/catalogue", "/other"]:
+                status, body, _ = call(c, path=origin + path, headers={"X-Demo": "untouched"})
+                self.assertEqual(status, 200)
+                self.assertTrue(json.loads(gzip.decompress(body))["data"]["has_more"])
+            status, _, _ = call(c, path=origin + "/catalog", headers={})
+            self.assertEqual(status, 403)
+        self.assertEqual(len(server.requests), 3)
+        for _, headers, payload in server.requests:
+            self.assertEqual(headers.get("X-Demo"), "untouched")
+            self.assertEqual(payload, {"q": "ocean"})
+        with closing(Store(self.state)) as db:
+            self.assertEqual(db.latest(), 1)
+            self.assertEqual(one(db, {})["rule"], "only")
+
+    def test_selective_same_origin_https(self):
+        server = self.enterContext(backend(self.root, "localhost"))
+        origin = f"https://localhost:{server.server_port}"
+        self.profile.update(origins=[origin], targets={}, unmatched="passthrough")
+        self.rules = {"rules": [dict(name="only", match=dict(
+            origin=origin, path="/catalog", method="POST", query={"channel": "demo"}
+        ))]}
+        ready = self.start("--upstream-ca", str(self.root / "upstream" / "unit-ca-cert.pem"))
+        paths = ["/catalog?channel=other", "/static", "/catalog?channel=demo"]
+        for path in paths:
+            with closing(client(ready, "localhost", server.server_port)) as c:
+                status, body, headers = call(c, path=path, headers=TAG if path == paths[-1] else {})
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Set-Cookie"], "hidden-cookie")
+                self.assertTrue(json.loads(gzip.decompress(body))["data"]["has_more"])
+        with closing(client(ready, "localhost", server.server_port)) as c:
+            c.request("GET", paths[-1])
+            with c.getresponse() as response:
+                self.assertEqual(response.status, 501)  # The test backend only implements POST.
+        self.assertEqual([item[0] for item in server.requests], paths)
+        with closing(Store(self.state)) as db:
+            self.assertEqual(db.latest(), 1)
+            row = one(db, {})
+            self.assertEqual(row["action"], "forward")
+            self.assertEqual(row["rule"], "only")
+
+    def test_selective_tls(self):
+        # The client trusts only the backend CA for this origin, not the proxy CA.
+        server = self.enterContext(backend(self.root, "localhost"))
+        self.profile["unmatched"] = "passthrough"
+        ready = self.start()
+        ca = self.root / "upstream" / "unit-ca-cert.pem"
+        ctx = ssl.create_default_context(cafile=str(ca))
+        with closing(http.client.HTTPSConnection("127.0.0.1", ready["port"], timeout=5, context=ctx)) as c:
+            c.set_tunnel("localhost", server.server_port)
+            self.assertEqual(call(c, path="/static", headers={})[0], 200)
+        self.assertEqual(server.sni, ["localhost"])
+        with closing(Store(self.state)) as db:
+            self.assertEqual(db.latest(), 0)
+        with closing(client(ready)) as c:
+            self.assertEqual(json.loads(call(c)[1])["errno"], 0)
+        with closing(Store(self.state)) as db:
+            self.assertEqual(db.latest(), 1)
+
     def test_scope(self):
         ready = self.start()
         with closing(http.client.HTTPConnection("127.0.0.1", ready["port"], timeout=4)) as conn:
