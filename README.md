@@ -2,6 +2,10 @@
 
 AppCap 在电脑上运行，接收 Android、iOS、HarmonyOS 授权测试包发来的 HTTP(S) 请求。你可以在本地网页筛选接口、对照请求和响应、逐帧或合并查看 SSE，也可以导出单条离线 HTML。AI 可查 JSON/JSONL、按设备统计、热改规则，或通过只读 MCP 取某个字段。
 
+**48 秒演示《一次搜索的旅程》** · [跳到 AI 安装提示词](#给-ai-的安装提示词)
+
+https://github.com/user-attachments/assets/9c39c1c0-1832-4856-b540-7b2a04a36e66
+
 AppCap 基于 [mitmproxy](https://github.com/mitmproxy)，只能看到实际经过代理、在允许范围内、且调试包能正常建立连接的请求。请在自有或明确授权的设备、测试包和测试服务上使用，配合模拟数据与测试账号。不要在日常手机和生产账号上使用。
 
 ## 给 AI 的安装提示词
