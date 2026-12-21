@@ -1,0 +1,59 @@
+{
+  "rules": [
+    {
+      "name": "connectivity",
+      "match": {"origin": "http://search.demo.test", "path": "/ping", "method": "GET"},
+      "mock": {"json": {"ok": true, "source": "AppCap"}}
+    },
+    {
+      "name": "search-mock",
+      "match": {
+        "origin": "https://search.demo.test",
+        "path": "/api/catalog",
+        "method": "POST",
+        "query": {"channel": "demo"}
+      },
+      "request": {
+        "query": {"version": "1.2.0"},
+        "headers": {"X-Debug-Scene": "catalog-demo", "X-Debug-Platform": "harmony"}
+      },
+      "mock": {
+        "status": 200,
+        "delay_ms": 80,
+        "headers": {"X-Source": "local-mock"},
+        "json": {
+          "errno": 0,
+          "data": {
+            "keyword": "海边",
+            "items": [
+              {"id": 101, "name": "海边日落.jpg", "score": 0.98, "tags": ["海浪", "日落"]},
+              {"id": 102, "name": "蓝色清晨.jpg", "score": 0.91, "tags": ["海岸", "晨光"]}
+            ],
+            "has_more": false,
+            "cursor": null
+          }
+        }
+      }
+    },
+    {
+      "name": "search-route",
+      "enabled": false,
+      "match": {
+        "origin": "https://search.demo.test",
+        "path_regex": "^/api/catalog/?$",
+        "method": "POST",
+        "query": {"channel": "demo"}
+      },
+      "route": "local-search",
+      "request": {
+        "query": {"version": "1.2.0"},
+        "headers": {"X-Debug-Scene": "catalog-demo"},
+        "json_merge": {"page_size": 20}
+      },
+      "response": {
+        "headers": {"X-Debug-Patch": "yes"},
+        "json_merge": {"data": {"has_more": false, "debug": true}}
+      }
+    }
+  ]
+}

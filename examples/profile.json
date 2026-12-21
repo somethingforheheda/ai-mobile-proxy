@@ -1,0 +1,14 @@
+{
+  "origins": ["https://search.demo.test", "http://search.demo.test"],
+  "app_tag": "search-debug",
+  "unmatched": "block",
+  "redact": ["phone_number", "device_uuid", "x-internal-id"],
+  "targets": {
+    "local-search": {
+      "origin": "https://search.demo.test",
+      "ip": "127.0.0.1",
+      "port": 9081,
+      "scheme": "http"
+    }
+  }
+}

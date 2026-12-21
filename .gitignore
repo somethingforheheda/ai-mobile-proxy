@@ -1,0 +1,21 @@
+# Only track distributable sources. Keep local configuration and captures out.
+*
+!/.gitignore
+!/README.md
+!/DEVICES.md
+!/pyproject.toml
+!/uv.lock
+!/src/
+!/src/appcap/
+!/src/appcap/*.py
+!/src/appcap/live.css
+!/src/appcap/live.js
+!/src/appcap/live.html
+!/src/appcap/viewer.html
+!/examples/
+!/examples/profile.json
+!/examples/rules.json
+!/tests/
+!/tests/test_*.py
+local.*
+*.bak

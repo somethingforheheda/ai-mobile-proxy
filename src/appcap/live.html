@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AppCap · 实时抓包</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232663ed'/%3E%3Cpath d='M5 17h5l4-9 5 16 3-7h5' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/live.css">
+  <script src="/live.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 13h5l3-9 5 16 3-7h4"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8Z"/></symbol>
+  <symbol id="i-clear" viewBox="0 0 24 24"><path d="M3 18L14 4a2 2 0 0 1 3 0l4 4a2 2 0 0 1 0 3l-8 10H6l-3-3Zm5-6 8 6m-4 3h9"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-host" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><path d="M7 6h7a4 4 0 0 1 4 4v9m-4-4 4 4 4-4"/><circle cx="5" cy="6" r="2.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-4-13-3 16"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="5" rx="1"/><rect x="14" y="15" width="7" height="5" rx="1"/><path d="M6 8v7.5a2 2 0 0 0 2 2h6"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M19 12H5m7-7-7 7 7 7"/></symbol>
+</svg>
+<header>
+  <div class="brand"><span class="logo"><svg><use href="#i-pulse"/></svg></span>AppCap</div>
+  <span class="title">实时抓包</span>
+  <span class="connection" id="connection" role="status">连接中</span>
+  <span class="space"></span>
+  <span class="local"><svg><use href="#i-shield"/></svg>本机只读</span>
+  <button class="btn" id="pause" title="仅暂停页面更新，代理继续抓包"><svg><use href="#i-pause"/></svg>暂停更新</button>
+  <button class="btn" id="clear" title="仅清空当前页面，抓包记录保留"><svg><use href="#i-clear"/></svg>清空视图</button>
+</header>
+<div class="toolbar">
+  <div class="conditions">
+    <select id="combine" aria-label="多条件匹配" hidden><option value="any">满足任一</option><option value="all">满足全部</option></select>
+    <div id="clauses"></div>
+  </div>
+  <div class="categories">
+  <select id="method" aria-label="请求方法"><option value="">全部方法</option></select>
+  <select id="status" aria-label="状态码">
+    <option value="">全部状态</option><option value="2">2xx 成功</option>
+    <option value="3">3xx 重定向</option><option value="4">4xx 客户端错误</option>
+    <option value="5">5xx 服务端错误</option><option value="0">连接失败</option>
+  </select>
+  <select id="action" aria-label="处理方式"><option value="">全部方式</option><option value="forward">直通</option><option value="route">映射</option><option value="edit">改写</option><option value="mock">Mock</option><option value="blocked">拦截</option></select>
+  <select id="device" aria-label="设备"><option value="">全部设备</option></select>
+  <button id="reset" class="plain" title="重置搜索和所有筛选条件">重置筛选</button>
+</div>
+<main id="work">
+  <aside>
+    <div id="quick" class="quick"></div>
+    <div class="groupTitle"><span>域名与接口</span><span id="endCount"></span></div>
+    <nav id="endpoints" aria-label="按域名与接口筛选"></nav>
+  </aside>
+  <section class="traffic">
+    <div class="panelTitle"><strong>请求列表</strong><span id="count" class="count"></span>
+      <div class="space"></div>
+      <button class="plain" id="follow" title="自动选中最新匹配的请求"><svg><use href="#i-up"/></svg>跟随最新</button>
+    </div>
+    <div class="headrow"><button data-sort="id" id="order">请求时间 ↓</button><button data-sort="status">状态</button><button data-sort="duration_ms">耗时</button></div>
+    <div id="list" role="listbox" tabindex="0" aria-label="请求列表"></div>
+  </section>
+  <article aria-label="请求与响应详情">
+    <div id="empty" class="blank"><svg><use href="#i-code"/></svg><strong>等待选择请求</strong><span>点击左侧记录查看请求和响应</span></div>
+    <div id="inspector" hidden>
+      <div class="headline">
+        <button id="back" class="icon" aria-label="返回列表"><svg><use href="#i-arrow"/></svg></button>
+        <span id="verb"></span><strong id="path"></strong>
+        <button id="copyUrl" class="icon" title="复制原始域名和路径，不含参数" aria-label="复制接口地址"><svg><use href="#i-copy"/></svg></button>
+        <span class="space"></span>
+        <button id="copyCurl" class="btn" aria-haspopup="dialog"><svg><use href="#i-code"/></svg>复制为 cURL</button>
+        <button id="split" class="btn" title="并排查看请求与响应"><svg><use href="#i-columns"/></svg>并排</button>
+        <button id="wide" class="icon" title="展开详情 (Esc 退出)" aria-label="展开详情"><svg><use href="#i-expand"/></svg></button>
+      </div>
+      <div id="meta" class="meta"></div>
+      <div id="route" class="route" hidden></div>
+      <div id="notice" class="notice" hidden></div>
+      <div id="tabs" aria-label="详情类型"></div>
+      <div id="panes"></div>
+    </div>
+  </article>
+</main>
+<footer>
+  <span id="footCount"></span>
+  <span id="footSession"></span>
+  <span class="space"></span>
+  <span id="last"></span>
+  <span class="privacy">仅显示已记录的脱敏数据</span>
+</footer>
+<dialog id="curlDialog" aria-labelledby="curlTitle" aria-describedby="curlNote">
+  <div class="curlHead"><h2 id="curlTitle">复制为 cURL</h2><button id="curlClose" class="icon" aria-label="关闭">✕</button></div>
+  <div id="curlPath"></div>
+  <p id="curlNote" role="status"></p>
+  <div class="curlActions">
+    <button id="curlOriginal" class="btn">复制原始请求</button>
+    <button id="curlCurrent" class="btn">复制改写后请求</button>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

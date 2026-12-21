@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-mobile-proxy"
+version = "0.1.0"
+description = "Headless HTTP debugging proxy for authorized mobile app test builds"
+requires-python = ">=3.12"
+dependencies = [
+    "brotli>=1.2",
+    "mitmproxy==12.3.2",
+    "pydantic>=2.11,<3",
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
+
+[project.scripts]
+appcap = "appcap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+appcap = ["viewer.html", "live.html", "live.css", "live.js"]
