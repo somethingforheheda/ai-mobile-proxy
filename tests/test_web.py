@@ -97,6 +97,7 @@ class WebTest(unittest.TestCase):
             "/ca/mitmproxy-ca.pem",
             "/api/flows?after=-1",
             "/api/flows?after=1&path=/api",
+            "/api/flows?after=0&tail=-1",
             "/api/flows?after=9999999999999999999999",
         ]:
             self.assertEqual(self.get(path)[0], 404)
@@ -123,6 +124,20 @@ class WebTest(unittest.TestCase):
                 json.loads(delta["flows"][0]["data"])["response"]["body"]["value"], "中文" * 10000
             )
             self.assertEqual(db.latest(), third)
+
+    def test_recent_window_and_clear_cursor_leave_storage_untouched(self):
+        with closing(Store(self.state, 100)) as db:
+            for i in range(60):
+                self.save(db, {"response": {"body": i}})
+            recent = json.loads(self.get("/api/flows?after=0&tail=40")[2])
+            self.assertEqual([r["id"] for r in recent["flows"]], list(range(21, 61)))
+            marker = json.loads(self.get("/api/flows?after=30&tail=0")[2])
+            self.assertEqual(marker, {"oldest": 1, "latest": 60, "flows": []})
+            self.save(db, {"response": {"body": "new"}})
+            delta = json.loads(self.get("/api/flows?after=60&tail=40")[2])
+            self.assertEqual([r["id"] for r in delta["flows"]], [61])
+            self.assertEqual(len(list(db.select({}, limit=100))), 61)
+            self.assertEqual(len(json.loads(self.get("/api/flows?after=0")[2])["flows"]), 61)
 
     def test_batch_boundary_keeps_whole_response(self):
         with closing(Store(self.state, 10)) as db, patch("appcap.web.BATCH_BYTES", 120):

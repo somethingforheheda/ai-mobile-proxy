@@ -17,5 +17,6 @@
 !/examples/rules.json
 !/tests/
 !/tests/test_*.py
+!/tests/test_web_*.cjs
 local.*
 *.bak

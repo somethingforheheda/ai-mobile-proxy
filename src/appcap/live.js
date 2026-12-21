@@ -77,11 +77,13 @@ const modes = [
   ['映射与改写','route',r=>['route','mock','edit'].includes(r.action)],
   ['异常请求','alert',failed],
 ];
-let records = [], visible = [], cursor=0, memory=0, dropped=0, missed=0;
-let paused=false, cleared=false, follow=true, selected=null, split=false, expanded=false;
+const clearKey='appcap.clearedThrough';
+let cursor=Number(sessionStorage.getItem(clearKey));
+let records = [], visible = [], memory=0, dropped=0, missed=0;
+let paused=false, cleared=cursor>0, follow=true, selected=null, split=false, expanded=false;
 let filterMode=0, host='', endpoint='', sort='id', direction=-1, tab='response';
 let quickFilter=[], timer=0, fetching=false;
-const collapsed=new Set(), pageLimit=1000, byteLimit=64*1024*1024;
+const collapsed=new Set(), pageLimit=40, byteLimit=64*1024*1024;
 const targetKey = r=>[r.method,r.host,r.path].join(' ');
 const filters = ['method','status','action','device'];
 const clauses=$('clauses');
@@ -231,7 +233,7 @@ function rowElement(r) {
   const req=el('div','req'), line=el('div','mainline'), sub=el('div','subline');
   line.append(methodBadge(r),el('span','urlText',r.path));
   sub.append(el('span','',clock(r.started)), el('span','','#'+r.id));
-  if(r.stream)sub.append(el('span','mode','SSE'));
+  if(r.stream)sub.append(el('span','mode','SSE '+r.frameCount+' 帧'));
   if(r.action!=='forward') {
     const labels=r.badges.length?r.badges:[actions[r.action]||r.action];
     sub.append(el('span','mode',labels.join(' · ')));
@@ -266,12 +268,12 @@ function update(resetScroll=false) {
   sidebar(rows);
   visible=rows.filter(r=>modes[filterMode][2](r) && (!host||host===r.host) && (!endpoint||endpoint===targetKey(r)));
   const prev=selected;
-  if(follow || !selected) selected=visible[visible.length-1]||null;
-  if(!selected||(!visible.includes(selected)&&resetScroll)) selected=visible[visible.length-1]||null;
+  if(follow || !visible.includes(selected))selected=visible[visible.length-1]||null;
   visible.sort((a,b)=>direction*((a[sort]||0)-(b[sort]||0))||b.id-a.id);
   $('follow').classList.toggle('on',follow);
   $('follow').setAttribute('aria-pressed',String(follow));
-  $('count').textContent=visible.length;
+  $('count').textContent=visible.length+' / '+pageLimit;
+  $('count').title='当前匹配 '+visible.length+' 条，列表最多保留最近 '+pageLimit+' 条请求';
   $('reset').disabled=!(quickFilter.length||clauses.childElementCount>1||clauses.querySelector("input:not(:checked)[type=checkbox]")||host||filterMode||filters.some(k=>$(k).value));
   const list=$('list');
   const scroll=resetScroll?0:list.scrollTop;
@@ -280,9 +282,10 @@ function update(resetScroll=false) {
   const frag=document.createDocumentFragment();
   for(const r of visible) frag.append(rowElement(r));
   if(!visible.length) {
-    const n=records.length?blank('没有匹配的请求',paused?'恢复更新后可接收新请求':'新请求匹配后会自动显示','search'):
-      blank(cleared?'视图已清空':'等待抓包记录',paused?'恢复更新后可接收新请求':'代理收到新响应后会在这里显示','pulse');
-    if(records.length)n.append(button('btn','重置筛选',reset));
+    const hint=paused?'恢复更新后可接收新请求':(endpoint||host)?'等待 '+(endpoint||host):'新请求匹配后会自动显示';
+    const n=records.length?blank('没有匹配的请求',hint,'search'):
+      blank(cleared?'请求列表已清空':'等待抓包记录',hint,'pulse');
+    if(!$('reset').disabled)n.append(button('btn','重置筛选',reset));
     frag.append(n);
   }
   list.replaceChildren(frag);
@@ -291,7 +294,7 @@ function update(resetScroll=false) {
   if(follow && selected && sort!=='id')$('row-'+selected.id)?.scrollIntoView({block:'nearest'});
   if(follow && sort==='id')list.scrollTop=direction<0?0:list.scrollHeight;
   if(prev!==selected || !selected)inspect(selected);
-  $('footCount').textContent='显示 '+visible.length+' / '+records.length+' 条'+(dropped?' · 已移出 '+dropped+' 条':'')+(missed?' · 有 '+missed+' 条已滚动过期':'');
+  $('footCount').textContent='显示 '+visible.length+' / '+records.length+' 条'+(dropped?' · 已移出 '+dropped+' 条':'')+(missed?' · 已跳过 '+missed+' 条':'');
   $('footSession').textContent=selected?'会话 '+selected.session:'';
   const latest=records[records.length-1];
   $('last').textContent=latest?'最近请求 '+clock(latest.started):'';
@@ -335,7 +338,7 @@ function requestContent(req) {
   if(req.headers)result.headers=fields(req.headers);
   return result;
 }
-let data=null;
+let data=null, streamView;
 function inspect(row) {
   $('empty').hidden=!!row;
   $('inspector').hidden=!row;
@@ -344,6 +347,7 @@ function inspect(row) {
     return;
   }
   data=parseData(row.data);
+  streamView={choice:'all',search:''};
   $('verb').className=methodClass(row.method);$('verb').textContent=row.method;
   $('path').textContent=row.path;$('path').title=row.path;
   $('copyUrl').onclick=()=>copy((data.origin||'https://'+row.host)+row.path);
@@ -437,11 +441,88 @@ function drawPanes() {
     }
     case 'before':panes.append(viewer({request:data.before_request,response:data.before_response}));break;
     case 'all':{
-      const {search,stream,issue,url,badges,data:raw,...summary}=selected;
+      const {search,stream,frameCount,issue,url,badges,data:raw,...summary}=selected;
       panes.append(viewer({...summary,...data}));break;
     }
   }
 }
+// Navigation stays with the selected request when switching to split view or SSE details.
+function framePicker(sse, info, view, bodies, selectValue) {
+  const {frames}=sse, strip=el('div','controls frames'), rail=el('div','frameRail');
+  strip.setAttribute('role','group');
+  strip.setAttribute('aria-label','业务帧视图');
+  const menu=el('label','frameMenu'), caption=el('span'), choose=el('select');
+  choose.setAttribute('aria-label','选择业务帧');
+  menu.append(caption,icon('chevron'),choose);
+  function add(value,label,note,title,cls='') {
+    const b=button('frameButton '+cls,label,()=>show(value),null,title);
+    if(note)b.append(el('small','',note));
+    b.dataset.frame=value;
+    b.setAttribute('aria-pressed','false');
+    return b;
+  }
+  const all=info?'完整 SSE':'合并查看';
+  choose.add(new Option(info?all:'全部业务帧','all'));
+  strip.append(add('all',all,'',info?'查看事件、业务帧和结束信息':'按到达顺序查看全部业务帧，保留每帧的完整字段'),rail);
+  const tabs=frames.map((f,i)=>{
+    const label='第 '+(i+1)+' 帧', time=ms(f.at_ms);
+    const note=f.error?'解析失败':time;
+    const detail=[label,time,f.parts+' 个片段',f.error,f.changed?.length?'已改写':''].filter(Boolean);
+    choose.add(new Option(label+' · '+note,String(i)));
+    const b=add(String(i),label,note,detail.join(' · '),f.error?'invalid':'');
+    rail.append(b);
+    return {b,note};
+  });
+  // Concatenate only a common list, without inventing rules for conflicting fields.
+  if(frames.length>1 && frames.every(f=>Array.isArray(f.data?.data))) {
+    const count=frames.reduce((n,f)=>n+f.data.data.length,0);
+    rail.append(add('joined','拼接 data',count+' 项','按顺序拼接各帧的 data 数组，保留重复项'));
+    choose.add(new Option('拼接 data · '+count+' 项','joined'));
+  }
+  if(sse.footer)choose.add(new Option('结束信息','footer'));
+  choose.add(new Option('事件时间','events'));
+  strip.append(menu);
+  function show(value) {
+    choose.value=value;
+    view.choice=value;
+    const meta=value==='events'||value==='footer';
+    caption.textContent=meta?choose.selectedOptions[0].text:'更多';
+    menu.classList.toggle('active',meta);
+    strip.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed','false');
+    const active=strip.querySelector('[data-frame="'+value+'"]');
+    if(active){
+      active.setAttribute('aria-pressed','true');
+      if(active.parentNode===rail)requestAnimationFrame(()=>active.scrollIntoView({block:'nearest',inline:'nearest'}));
+    }
+    selectValue(value);
+  }
+  choose.onchange=()=>show(choose.value);
+  // Count once per search, even if the user steps through multiple large frames.
+  let previous='';
+  function highlight(query) {
+    if(view.choice==='events'||view.choice==='footer')query='';
+    const joined=view.choice==='joined';
+    const key=query && (joined?'data:':'frame:')+query;
+    if(key===previous)return;
+    previous=key;
+    tabs.forEach(({b,note},i)=>{
+      let count=0;
+      if(query) {
+        const value=joined?frames[i].data.data:bodies[i];
+        const str=displayText(value).toLowerCase();
+        let pos=0;
+        while((pos=str.indexOf(query,pos))>=0){count++;pos+=query.length;}
+      }
+      b.classList.toggle('found',count>0);
+      b.lastElementChild.textContent=query && !frames[i].error?count+' 处':note;
+      b.setAttribute('aria-label',b.title+(query?' · 匹配 '+count+' 处':''));
+    });
+  }
+  return {strip,show,highlight};
+}
+
+const displayText=value=>typeof value==='string'?value:JSON.stringify(value,null,2);
+
 function viewer(initial,label='',sse=null,reason='',info=false) {
   const pane=el('section','pane');
   if(label){
@@ -464,22 +545,7 @@ function viewer(initial,label='',sse=null,reason='',info=false) {
   }
   const bar=el('div','controls'), area=el('div','code');
   let current=initial,wrap=true,folded=new Set(),text='',hits=[],hit=-1,matched='',searchTimer;
-  if(sse) {
-    const choose=el('select');
-    choose.setAttribute('aria-label','选择业务帧');
-    choose.add(new Option(info?'完整 SSE':'全部业务帧','all'));
-    sse.frames.forEach((f,i)=>choose.add(new Option('帧 '+(i+1)+' · '+ms(f.at_ms),String(i))));
-    if(sse.footer)choose.add(new Option('结束信息','footer'));
-    choose.add(new Option('事件时间','events'));
-    choose.onchange=()=>{
-      const v=choose.value;
-      if(v==='all')current=initial;
-      else if(v==='footer'||v==='events')current=sse[v];
-      else current=info?sse.frames[+v]:initial[+v];
-      input.value='';folded.clear();render();
-    };
-    bar.append(choose);
-  } else bar.append(el('span','hint',typeof current==='string'?'TEXT':'JSON'));
+  if(!sse)bar.append(el('span','hint',typeof current==='string'?'TEXT':'JSON'));
   const search=el('label','search'),input=el('input'),counter=el('span','counter');
   input.type='search';input.placeholder='查找字段或值';input.spellcheck=false;
   input.setAttribute('aria-label','查找'+label+'字段或值');
@@ -497,14 +563,30 @@ function viewer(initial,label='',sse=null,reason='',info=false) {
   const copyBtn=button('plain','复制',()=>copy(text),'copy','复制完整内容');
   bar.append(search,prev,next,el('div','space'),compact,wrapBtn,copyBtn);
   area.classList.add('wrap');
+  let lines=[],blocks=new Map(),chunks=[],activeMark;
+  const view=sse && streamView;
+  let picker;
+  if(sse) {
+    input.value=view.search;
+    const bodies=info?sse.frames:initial;
+    picker=framePicker(sse,info,view,bodies,value=>{
+      if(value==='all')current=initial;
+      else if(value==='joined')current=sse.frames.flatMap(f=>f.data.data);
+      else if(value==='events'||value==='footer')current=sse[value];
+      else current=bodies[+value];
+      clearTimeout(searchTimer);
+      folded.clear();
+      render();
+    });
+    pane.append(picker.strip);
+  }
   pane.append(bar,area);
-  let lines=[],blocks=new Map();
   function render(){
-    text=typeof current==='string'?current:JSON.stringify(current,null,2);
+    text=displayText(current);
     area.scrollTop=0;
     lines=text.split('\n');
     blocks=new Map();
-    if(typeof current!=='string'){
+    if(typeof current!=='string' && text.length<=1500000){
       const stack=[];
       for(let i=0;i<lines.length;i++){
         const end=lines[i].slice(-1);
@@ -515,12 +597,40 @@ function viewer(initial,label='',sse=null,reason='',info=false) {
     compact.disabled=blocks.size<=1;
     paint();
   }
+  // Keep large responses scrollable without laying out a single multi-megabyte text node.
+  // Search counts offsets across the entire response, but only materializes the active mark.
+  function chunkText(frag){
+    const pattern=matched && new RegExp(matched.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'gi');
+    for(let start=0;start<text.length;){
+      let end=start;
+      for(let i=0;i<128 && end-start<16384;i++){
+        const newline=text.indexOf('\n',end);
+        if(newline<0){end=text.length;break;}
+        end=newline+1;
+      }
+      const part=text.slice(start,end), pre=el('pre','text chunk',part);
+      const chunk={pre,part,first:hits.length};
+      if(pattern){
+        for(const m of part.matchAll(pattern))hits.push(m.index);
+      }
+      chunks.push(chunk);
+      frag.append(pre);
+      start=end;
+    }
+  }
   function advance(step) {
     if(!hits.length)return;
-    hits[hit]?.classList.remove('current');
+    if(activeMark)activeMark.classList.remove('current');
     hit=(hit+step+hits.length)%hits.length;
-    hits[hit].classList.add('current');
-    hits[hit].scrollIntoView({block:'center',inline:'nearest'});
+    if(chunks.length){
+      if(activeMark)activeMark.replaceWith(activeMark.textContent);
+      const {pre,part}=chunks.findLast(c=>c.first<=hit);
+      const start=hits[hit],end=start+matched.length;
+      activeMark=el('mark','',part.slice(start,end));
+      pre.replaceChildren(part.slice(0,start),activeMark,part.slice(end));
+    }else activeMark=hits[hit];
+    activeMark.classList.add('current');
+    requestAnimationFrame(()=>activeMark?.scrollIntoView({block:'center',inline:'nearest'}));
     counter.textContent=(hit+1)+'/'+hits.length;
   }
   function addMatch(parent,str,start,len){
@@ -539,11 +649,16 @@ function viewer(initial,label='',sse=null,reason='',info=false) {
     if(from<str.length)parent.append(document.createTextNode(str.slice(from)));
   }
   function paint(){
-    matched=input.value.toLowerCase();hits=[];hit=-1;
+    if(view)view.search=input.value;
+    matched=input.value.toLowerCase();
+    picker?.highlight(matched);
+    hits=[];hit=-1;chunks=[];activeMark=null;
     const frag=document.createDocumentFragment();
-    if(typeof current==='string'||(lines.length>6000&&!folded.size)||text.length>1500000) {
+    if(text.length>1500000 || (lines.length>6000 && (!folded.size || matched)) ||
+        (typeof current==='string' && text.length>65536)) {
+      chunkText(frag);
+    }else if(typeof current==='string'){
       const pre=el('pre','text');put(pre,text);frag.append(pre);
-      compact.disabled=typeof current==='string'||text.length>1500000;
     }else{
       for(let i=0;i<lines.length;i++){
         const n=i, line=lines[i], row=el('div','line'), ln=el('span','ln',i+1);
@@ -590,7 +705,7 @@ function viewer(initial,label='',sse=null,reason='',info=false) {
     if(e.key==='Enter'){e.preventDefault();clearTimeout(searchTimer);if(matched!==input.value.toLowerCase())paint();else advance(e.shiftKey?-1:1);}
     if(e.key==='Escape'){e.stopPropagation();input.value='';paint();}
   };
-  render();
+  if(picker)picker.show(view.choice);else render();
   return pane;
 }
 
@@ -602,6 +717,7 @@ function setConnection(cls,title) {
 function addRecord(row) {
   const detail=JSON.parse(row.data);
   row.stream=!!detail.sse;
+  row.frameCount=detail.sse?.frames.length;
   const request=detail.before_request||detail.request;
   const query=new URLSearchParams(request?.query||[]).toString();
   row.url=(detail.origin||'https://'+row.host)+row.path+(query?'?'+query:'');
@@ -622,25 +738,31 @@ for (const name of ['pointerdown','wheel','focusin']) {
   $('inspector').addEventListener(name,lockSelection,{passive:true});
 }
 $('list').addEventListener('wheel',lockSelection,{passive:true});
-let revision=0;
+let revision=0,clearing=false;
+async function readFlows(tail) {
+  const res=await fetch('/api/flows?after='+cursor+'&tail='+tail,{
+    headers:{'X-AppCap-View':'1'},cache:'no-store',signal:AbortSignal.timeout(6500)
+  });
+  if(!res.ok)throw new Error(String(res.status));
+  return res.json();
+}
 async function poll(){
-  if(fetching || paused)return;
+  if(fetching || paused || clearing)return;
   clearTimeout(timer);
   fetching=true;
   const version=revision;
   let delay=600;
   try{
-    const res=await fetch('/api/flows?after='+cursor,{headers:{'X-AppCap-View':'1'},cache:'no-store',signal:AbortSignal.timeout(6500)});
-    if(!res.ok)throw new Error(String(res.status));
-    const delta=await res.json();
+    const delta=await readFlows(pageLimit);
     if(version!==revision)return;
     if(delta.latest<cursor){
-      records=[];cursor=memory=0;selected=null;delay=50;
+      sessionStorage.removeItem(clearKey);
+      records=[];cursor=memory=dropped=missed=0;selected=null;cleared=false;delay=50;
       toast('记录库已更换，正在重新载入');
       update(true);
     }
     if(delta.flows.length){
-      if(cursor&&delta.oldest>cursor+1)missed+=delta.oldest-cursor-1;
+      if(cursor)missed+=delta.flows[0].id-cursor-1;
       for(const row of delta.flows) addRecord(row);
       update();
       if(cursor<delta.latest)delay=20;
@@ -696,9 +818,22 @@ $('pause').onclick=()=>{
   setConnection(paused?'paused':'',paused?'已暂停':'同步中');
   if(!paused)poll();
 };
-$('clear').onclick=()=>{
-  revision++;records=[];selected=null;cleared=true;memory=dropped=missed=0;
-  reset();toast('仅清空本页，数据库记录保留');
+$('clear').onclick=async()=>{
+  revision++;clearTimeout(timer);
+  clearing=$('clear').disabled=true;
+  try {
+    // Include rows waiting behind a paused view or a partially loaded batch.
+    const {latest}=await readFlows(0);
+    sessionStorage.setItem(clearKey,String(latest));
+    cursor=latest;records=[];cleared=true;memory=dropped=missed=0;
+    update(true);
+    toast('已清空请求列表，保留筛选和抓包记录');
+  } catch {
+    toast('未能清空列表，请重试');
+  } finally {
+    clearing=$('clear').disabled=false;
+    if(!paused)poll();
+  }
 };
 function layout() {
   if(!data)return;

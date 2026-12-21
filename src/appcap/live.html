@@ -39,7 +39,6 @@
   <span class="space"></span>
   <span class="local"><svg><use href="#i-shield"/></svg>本机只读</span>
   <button class="btn" id="pause" title="仅暂停页面更新，代理继续抓包"><svg><use href="#i-pause"/></svg>暂停更新</button>
-  <button class="btn" id="clear" title="仅清空当前页面，抓包记录保留"><svg><use href="#i-clear"/></svg>清空视图</button>
 </header>
 <div class="toolbar">
   <div class="conditions">
@@ -68,6 +67,7 @@
     <div class="panelTitle"><strong>请求列表</strong><span id="count" class="count"></span>
       <div class="space"></div>
       <button class="plain" id="follow" title="自动选中最新匹配的请求"><svg><use href="#i-up"/></svg>跟随最新</button>
+      <button class="btn" id="clear" title="清空当前标签页的请求列表，保留筛选和抓包库"><svg><use href="#i-clear"/></svg>清空列表</button>
     </div>
     <div class="headrow"><button data-sort="id" id="order">请求时间 ↓</button><button data-sort="status">状态</button><button data-sort="duration_ms">耗时</button></div>
     <div id="list" role="listbox" tabindex="0" aria-label="请求列表"></div>

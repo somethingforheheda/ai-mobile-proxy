@@ -32,7 +32,8 @@ class CopyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--data-binary @-", command(req))
 
     async def test_click(self):
-        root = Path(self.enterContext(TemporaryDirectory(dir=".")))
+        # Keep the Unix socket path short even in deeply nested macOS checkouts.
+        root = Path(self.enterContext(TemporaryDirectory(dir="."))).relative_to(Path.cwd())
         session = "0123456789ab"
         cache = CurlCopies(1)
         await self.enterAsyncContext(cache.listen(root, session))

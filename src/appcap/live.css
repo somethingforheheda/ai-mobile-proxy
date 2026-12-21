@@ -81,12 +81,24 @@ aside .active .count{color:inherit}
 .method.put,.method.patch{color:var(--amber);background:#fff2db}
 .method.delete{color:var(--red);background:#ffebee}
 .endpoint .method{font-size:10px;min-width:32px;padding:0 2px;line-height:17px}
-.panelTitle{height:48px;flex:none;padding:0 15px 0 17px;gap:9px}
+.panelTitle{height:48px;flex:none;padding:0 13px 0 16px;gap:7px;white-space:nowrap}
 .panelTitle strong{font-size:14px;font-weight:600}
 .panelTitle .count{display:inline-block;min-width:23px;color:#56657e;background:#edf1f7;line-height:20px;padding:0 6px;border-radius:5px;font-weight:560;text-align:center}
-#follow{font-size:12px;gap:4px}
-#follow svg{width:14px}
+#follow,#clear{font-size:12px;gap:4px;padding-inline:6px;min-height:28px}
+#follow svg,#clear svg{width:14px;height:14px}
 #follow.on{color:var(--blue)}
+#clear:hover{background:#fff4f4;color:var(--red);border-color:#f4caca}
+.traffic{container-type:inline-size}
+@container (max-width:340px){
+  .panelTitle{gap:4px;padding-inline:9px}
+  #follow,#clear{padding-inline:5px}
+  #follow svg{display:none}
+}
+@container (max-width:295px){
+  #clear svg{display:none}
+  .panelTitle strong{font-size:13px}
+  .panelTitle .count{padding-inline:4px;font-size:11px}
+}
 .headrow,.flow{display:grid;grid-template-columns:minmax(0,1fr) 58px 72px;align-items:center;gap:2px;padding:0 16px}
 .headrow{height:32px;flex:none;background:#f8fafc;color:var(--muted);border-block:1px solid var(--line);font-size:12px}
 .headrow button{justify-content:flex-start}
@@ -168,6 +180,8 @@ article{background:var(--surface)}
 .code mark{background:#ffedaa;color:#563800}
 .code mark.current{background:#ffbd54;outline:1px solid #e8a52d;border-radius:2px}
 .code .text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:0 17px;font:inherit}
+.code .chunk{content-visibility:auto;contain-intrinsic-block-size:auto 128lh}
+.code:not(.wrap) .text{white-space:pre}
 .code.wrap .line{width:100%}
 .code.wrap .line code{white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
 .blank{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:145px;padding:22px;color:var(--muted);text-align:center;white-space:normal;height:100%;font:13px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
@@ -239,4 +253,35 @@ footer .privacy{border-left:1px solid #d2d9e4;padding-left:14px}
   .clause .icon{width:21px}
   .toolbar .clause .search{flex:1;min-width:36px;height:29px;padding:0 5px}
   .clause .search svg{display:none}
+}
+
+/* Frame controls share the response pane with the JSON search toolbar. */
+.controls.frames {
+  height:42px;padding:6px 13px;gap:6px;flex-wrap:nowrap;
+  background:var(--surface);border-block:1px solid var(--line);
+}
+.frameRail {display:flex;align-items:center;gap:5px;overflow-x:auto;scrollbar-width:thin;min-width:0}
+.frameButton,.frameMenu {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  height:27px;gap:6px;padding:0 9px;font-size:12px;font-weight:530;
+  color:#475a76;background:#f6f8fc;border-radius:6px;border:1px solid transparent;
+}
+.frameButton small {font:11px/1.2 var(--mono);color:var(--muted)}
+.frameButton:hover,.frameMenu:hover {background:var(--wash);color:var(--blue)}
+.frameButton[aria-pressed=true],.frameMenu.active {background:var(--wash);color:var(--blue);border-color:#c6d9ff}
+.frameButton[aria-pressed=true] small {color:inherit}
+.frameButton.invalid small {color:var(--red)}
+.frameButton.found small {color:#864400;background:#ffe9aa;font-weight:600;padding:1px 4px;border-radius:4px}
+.frameMenu {position:relative;margin-left:auto;white-space:nowrap;gap:4px;background:white}
+.frameMenu:focus-within {outline:2px solid var(--blue);outline-offset:-2px}
+.frameMenu svg {width:13px;height:13px}
+.controls .frameMenu select {position:absolute;inset:0;width:100%;min-width:0;max-width:none;opacity:0;margin:0;padding:0}
+@media(max-width:960px) {
+  .controls.frames {padding-inline:8px;gap:4px}
+  .frameButton,.frameMenu {padding-inline:6px;gap:4px}
+}
+@media(max-width:530px) {
+  .controls.frames {height:39px}
+  .frameButton {height:32px;line-height:1.15;flex-direction:column;gap:1px}
+  .frameButton small {font-size:10px}
 }

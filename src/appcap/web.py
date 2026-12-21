@@ -18,13 +18,19 @@ ASSETS = {
 BATCH_BYTES = 2 * 1024 * 1024
 
 
-def changes(state, after):
-    """Bound each batch, never cut off an individual response."""
+def changes(state, after, tail=None):
+    """Read changes within the most recent rows. A zero tail returns only the cursor."""
     with closing(Store(state)) as db:
         db.db.execute("PRAGMA query_only=ON")
         db.db.execute("BEGIN")
         first = db.db.execute("SELECT min(id) FROM flows").fetchone()[0]
         last = db.latest()
+        if tail is not None and after < last:
+            cutoff = db.db.execute(
+                "SELECT id FROM flows ORDER BY id DESC LIMIT 1 OFFSET ?", (tail,)
+            ).fetchone()
+            if cutoff:
+                after = max(after, cutoff[0])
         records = []
         size = 0
         for row in db.db.execute("SELECT * FROM flows WHERE id > ? ORDER BY id LIMIT 200", (after,)):
@@ -104,11 +110,11 @@ class Handler(BaseHTTPRequestHandler):
             "same-origin",
         ):
             return self.reply(status=403)
-        match = re.fullmatch(r"/api/flows\?after=([0-9]{1,18})", self.path)
+        match = re.fullmatch(r"/api/flows\?after=([0-9]{1,18})(?:&tail=([0-9]{1,3}))?", self.path)
         if not match:
             return self.reply(status=404)
         try:
-            result = changes(self.server.state, int(match[1]))
+            result = changes(self.server.state, int(match[1]), int(match[2]) if match[2] else None)
         except (sqlite3.Error, ValueError):
             return self.reply(b'{"error":"store_unavailable"}', "application/json", 503)
         body = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
