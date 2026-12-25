@@ -217,16 +217,7 @@ footer .privacy{border-left:1px solid #d2d9e4;padding-left:14px}
 }
 
 #copyCurl{color:var(--blue);flex-shrink:0}
-#curlDialog{width:min(424px,92vw);border:1px solid var(--border);border-radius:15px;padding:20px;background:var(--surface);color:var(--ink);box-shadow:0 18px 56px #14274829}
-#curlDialog::backdrop{background:#11203b4d}
-.curlHead,.curlActions{display:flex;align-items:center;gap:10px}
-.curlHead{justify-content:space-between}
-.curlHead h2{font-size:17px;margin:0}
-#curlPath{margin:14px 0 10px;padding:10px;background:var(--panel);border-radius:7px;font:12px/1.6 var(--mono);overflow-wrap:anywhere}
-#curlNote{color:var(--muted);margin:0 0 20px}
-.curlActions{justify-content:flex-end;flex-wrap:wrap}
-#curlCurrent{background:var(--blue);color:white;border-color:var(--blue)}
-#curlCurrent:hover{filter:brightness(.92)}
+#copyCurl.unavailable{color:var(--muted);cursor:help}
 @media(max-width:480px){#copyCurl svg{display:none}.headline #copyCurl{padding-inline:5px}}
 
 .toolbar{padding-block:10px;align-items:flex-start;max-height:35vh;overflow:auto;flex-wrap:wrap}

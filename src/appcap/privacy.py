@@ -4,14 +4,16 @@ import re
 from urllib.parse import unquote
 
 MASK = "[REDACTED]"
-_SENSITIVE = re.compile(
+_CREDENTIAL = re.compile(
     r"authorization|cookie|password|passwd|passcode|token|secret|signature|credential|"
-    r"apikey|privatekey|session|csrf|xsrf|bearer|authkey|"
+    r"apikey|privatekey|session|csrf|xsrf|bearer|authkey|accesskey|^x?auth$|"
+    r"^(?:authentication|sid|pwd|key|sign|otp|ticket|jwt|pin|proxycredentials)$"
+)
+_SENSITIVE = re.compile(
     r"useruid|userid|islogin|loggedin|loginstate|idcard|mobilephone|deviceid|"
-    r"phone(?:number)?$|email$|accesskey|^x?uid$|^x?auth$|"
-    r"^(?:authentication|username|mobile|sid|pwd|key|sign|otp|"
-    r"ticket|jwt|pin|deviceuuid|imei|clientid|referer|location|link|"
-    r"proxycredentials|xforwardedfor|forwarded|xrealip)$"
+    r"phone(?:number)?$|email$|^x?uid$|"
+    r"^(?:username|mobile|deviceuuid|imei|clientid|referer|location|link|"
+    r"xforwardedfor|forwarded|xrealip)$"
 )
 _VALUE = re.compile(
     r"(?i)(?:\b(?:basic|bearer)\s+\S+|"
@@ -25,7 +27,8 @@ def normalize(name: str) -> str:
 
 
 def sensitive(name: str) -> bool:
-    return bool(_SENSITIVE.search(normalize(name)))
+    key = normalize(name)
+    return bool(_CREDENTIAL.search(key) or _SENSITIVE.search(key))
 
 
 def sensitive_value(text: str) -> bool:
@@ -50,6 +53,10 @@ class Redactor:
 
     def unsafe(self, value: str) -> bool:
         return sensitive_value(value) or bool(self.pattern and self.pattern.search(unquote(value)))
+
+    def credential(self, key: str) -> bool:
+        name = normalize(key)
+        return bool(_CREDENTIAL.search(name)) or any(secret in name for secret in self.secrets)
 
     def hidden(self, key: str) -> bool:
         if self.secrets and any(name in normalize(key) for name in self.secrets):

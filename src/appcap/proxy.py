@@ -221,6 +221,9 @@ class Capture:
                         for name, value in account.headers.items():
                             req.headers[name] = value
                         meta["test_account"] = True
+                        # Freeze the matching rule's selection before a possible hot reload.
+                        names = account.curl_headers if rule.curl_headers is None else rule.curl_headers
+                        meta["curl_headers"] = [name.lower() for name in names]
                     meta["target"] = rule.route
                 if rule.sse:
                     if rule.sse.script:
@@ -261,9 +264,10 @@ class Capture:
             options,
             flow.request.timestamp_start,
             self.snapshot_redactor,
-            self.profile.capture_bytes,
+            self.profile.sse_capture_bytes,
             resp.headers.get("content-encoding", "identity").lower(),
             footer=self.profile.sse_footers.get(options.end_marker),
+            auto_footers=self.profile.sse_footers if "sse_options" not in meta else None,
         )
         if stream.modify:
             for key in ("content-length", "etag", "digest", "content-md5", "content-digest"):
@@ -337,14 +341,27 @@ class Capture:
                 data["peer"] = list(flow.server_conn.peername[:2])
             if summary["rule"]:
                 data["effects"] = trace(meta, data, self.snapshot_redactor)
-            row = self.store.save(summary, data)
-            if self.curl_copies is not None and summary["action"] != "blocked":
-                current = flow.request
+            current = flow.request
+            size = None
+            if summary["action"] == "blocked":
+                data["curl_status"] = "blocked"
+            elif self.curl_copies is None:
+                data["curl_status"] = "disabled"
+            else:
                 if meta.get("test_account"):
                     current = current.copy()
-                    for name in self.profile.targets[meta["target"]].test_account.headers:
-                        current.headers.pop(name, None)
-                self.curl_copies.remember(row, before, current)
+                    account = self.profile.targets[meta["target"]].test_account
+                    allowed = set(meta["curl_headers"])
+                    for name, value in account.headers.items():
+                        # Never copy a replacement value supplied by another addon.
+                        if name.lower() not in allowed or current.headers.get_all(name) != [value]:
+                            current.headers.pop(name, None)
+                    data["curl_test_headers"] = sum(name in current.headers for name in account.headers)
+                size = self.curl_copies.entry_size(before, current)
+                data["curl_status"] = "cached" if size is not None else "oversize"
+            row = self.store.save(summary, data)
+            if size is not None:
+                self.curl_copies.remember(row, before, current, size=size)
         except (ValueError, TypeError, RecursionError, OSError, sqlite3.Error) as exc:
             event("storage_failed", reason=type(exc).__name__)
 

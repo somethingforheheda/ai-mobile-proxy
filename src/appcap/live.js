@@ -29,11 +29,11 @@ function blank(title, msg, glyph='rows') {
   return n;
 }
 let toastTimer;
-function toast(msg) {
+function toast(msg,duration=2300) {
   $('toast').textContent=msg;
   $('toast').hidden=false;
   clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>$('toast').hidden=true,2300);
+  toastTimer=setTimeout(()=>$('toast').hidden=true,duration);
 }
 async function copy(text) {
   try {
@@ -353,6 +353,7 @@ function inspect(row) {
     data=null; $('panes').replaceChildren();$('work').classList.remove('show','wide');split=expanded=false;
     return;
   }
+  if(tab==='before')tab='response';
   data=parseData(row.data);
   streamView={choice:'all',search:''};
   $('verb').className=methodClass(row.method);$('verb').textContent=row.method;
@@ -383,10 +384,16 @@ function inspect(row) {
   if(data.effects?.skipped)hints.push('已匹配规则，未改写 · '+data.effects.skipped);
   if(row.error)hints.push(row.error);
   const s=data.sse;
+  if(s?.auto_framed)metric('自动拼帧',null,'已根据流中的结束标记合并消息');
   if(s?.incomplete)hints.push('代理标记流未完整结束');
-  if(s?.capture_stopped)hints.push('已停止记录后续内容 · '+s.capture_stopped);
+  if(s?.capture_stopped==='capture_bytes'){
+    hints.push('记录达到 capture_bytes 上限，后续内容仍透传。调大 profile 中的上限后重启代理并重新抓取');
+  }else if(s?.capture_stopped)hints.push('已停止记录后续内容 · '+s.capture_stopped);
   if(s?.edit_skipped)hints.push('已跳过改写 · '+s.edit_skipped);
-  if(s?.frames.some(f=>f.error))hints.push('有业务帧解析失败');
+  if(s?.frames.length>1 && s.events.length===s.frames.length &&
+     s.frames.every(f=>f.error==='invalid_json' && f.parts===1) && !s.events.some(e=>e.end)){
+    hints.push('逐条解析 JSON 均失败。若一个 JSON 拆成多条消息，请检查命中规则的 sse.end_marker 并重新抓取');
+  }else if(s?.frames.some(f=>f.error))hints.push('有业务帧解析失败');
   if(row.issue.startsWith('业务码'))hints.push(row.issue);
   $('notice').hidden=!hints.length;
   $('notice').textContent=hints.join(' · ');
@@ -397,6 +404,7 @@ function inspect(row) {
 }
 function drawPanes() {
   if(!data)return;
+  updateCurlButton();
   const s=data.sse;
   $('work').classList.toggle('wide',expanded||split);
   $('wide').classList.toggle('on',expanded||split);
@@ -782,40 +790,52 @@ async function poll(){
     if(!paused)timer=setTimeout(poll,version===revision?delay:0);
   }
 }
-const curlDialog=$('curlDialog');
-$('curlClose').onclick=()=>curlDialog.close();
-$('copyCurl').onclick=()=>{
+const curlButton=$('copyCurl');
+const curlUnavailable={
+  disabled:['未开启复制','抓取时未开启复制。请给 appcap start 加上 --local-curl 后重新抓包。'],
+  blocked:['请求已拦截','代理已拦截此请求，未保留可复制的原文。请检查命中的规则。'],
+  oversize:['请求过大','该请求超过复制缓存的容量上限，未保留原文。'],
+  ended:['会话已结束','原抓包会话已结束。请在当前代理会话重新抓包。'],
+  expired:['原文已过期','原文已过期或被新请求挤出缓存。请重新抓包后尽快复制。'],
+  legacy:['原文不可用','旧记录没有可用的复制会话。请用 --local-curl 启动代理并重新抓包。']
+};
+function updateCurlButton(){
+  const original=!split && tab==='before' && data.before_request;
+  const [label,reason]=curlUnavailable[selected.curlIssue||data.curl_status]||[];
+  curlButton.dataset.variant=original?'original':'current';
+  curlButton.querySelector('span').textContent=label||(original?'复制原始 cURL':'复制为 cURL');
+  curlButton.classList.toggle('unavailable',!!reason);
+  const what=original?'原始请求':data.before_request?'改写后的请求':'请求';
+  const count=data.curl_test_headers;
+  const detail=!original && count!=null?'，保留 '+count+' 个测试头':'';
+  curlButton.title=reason||('复制'+what+detail+'。可能含登录凭据，仅供本机调试。');
+}
+curlButton.onclick=async()=>{
   lockSelection();
-  const row=selected, original=$('curlOriginal'), current=$('curlCurrent'), note=$('curlNote');
-  $('curlPath').textContent='#'+row.id+' · '+row.method+' '+row.host+row.path+
-      (data.target?' → '+(data.peer?.join(':')||data.target):'');
-  note.textContent='命令保留完整参数、请求头和正文，可能包含登录凭据。仅用于本机调试，请勿直接转发。';
-  original.hidden=!data.before_request;
-  current.textContent=original.hidden?'复制请求':'复制改写后请求';
-  async function send(variant) {
-    original.disabled=current.disabled=true;
-    try {
-      const res=await fetch('/api/copy-curl/'+row.session+'/'+row.id+'/'+variant,{
-        method:'POST', headers:{'X-AppCap-View':'1'}, referrerPolicy:'same-origin',
-        signal:AbortSignal.timeout(6500)
-      });
-      if(res.status===204){
-        curlDialog.close();
-        toast('已复制 #'+row.id+' 的完整 cURL');
-      } else if(res.status===410){
-        note.textContent='该请求已过期或没有保留原文。请在开启复制功能后重新抓包。';
-      } else {
-        note.textContent='无法复制，请检查本机代理和剪贴板。';
-      }
-    } catch {
-      note.textContent='连接本机服务失败，请检查 AppCap 是否正在运行。';
-    } finally {
-      original.disabled=current.disabled=false;
+  const row=selected, variant=curlButton.dataset.variant, status=data.curl_status;
+  const issue=row.curlIssue||status;
+  if(curlUnavailable[issue])return toast(curlUnavailable[issue][1],5000);
+  const what=variant==='original'?'原始请求':data.before_request?'改写后请求':'请求';
+  curlButton.disabled=true;
+  try {
+    const res=await fetch('/api/copy-curl/'+row.session+'/'+row.id+'/'+variant,{
+      method:'POST',headers:{'X-AppCap-View':'1'},referrerPolicy:'same-origin',
+      signal:AbortSignal.timeout(6500)
+    });
+    if(res.status===204){
+      toast('已复制 #'+row.id+' '+what+'的 cURL，可能含凭据，请勿直接转发');
+    } else if(res.status===409 || res.status===410){
+      row.curlIssue=res.status===410?'expired':status==='cached'?'ended':'legacy';
+      if(selected===row)updateCurlButton();
+      toast(curlUnavailable[row.curlIssue][1],5000);
+    } else {
+      toast('无法复制，请检查本机代理和剪贴板。',5000);
     }
+  } catch {
+    toast('连接本机服务失败，请检查 AppCap 是否正在运行。',5000);
+  } finally {
+    curlButton.disabled=false;
   }
-  original.onclick=()=>send('original');
-  current.onclick=()=>send('current');
-  curlDialog.showModal();
 };
 $('pause').onclick=()=>{
   paused=!paused;revision++;clearTimeout(timer);
@@ -867,7 +887,6 @@ for(const b of document.querySelectorAll('[data-sort]')){
   };
 }
 document.addEventListener('keydown',e=>{
-  if(curlDialog.open)return;
   if(e.target.matches('input,select')||e.ctrlKey||e.metaKey||e.altKey)return;
   if(e.key==='/'){e.preventDefault();clauses.querySelector('input[type=search]:enabled')?.select();}
   if(e.key==='Escape')$('back').click();

@@ -80,7 +80,7 @@
         <span id="verb"></span><strong id="path"></strong>
         <button id="copyUrl" class="icon" title="复制原始域名和路径，不含参数" aria-label="复制接口地址"><svg><use href="#i-copy"/></svg></button>
         <span class="space"></span>
-        <button id="copyCurl" class="btn" aria-haspopup="dialog"><svg><use href="#i-code"/></svg>复制为 cURL</button>
+        <button id="copyCurl" class="btn"><svg><use href="#i-code"/></svg><span>复制为 cURL</span></button>
         <button id="split" class="btn" title="并排查看请求与响应"><svg><use href="#i-columns"/></svg>并排</button>
         <button id="wide" class="icon" title="展开详情 (Esc 退出)" aria-label="展开详情"><svg><use href="#i-expand"/></svg></button>
       </div>
@@ -99,14 +99,5 @@
   <span id="last"></span>
   <span class="privacy">仅显示已记录的脱敏数据</span>
 </footer>
-<dialog id="curlDialog" aria-labelledby="curlTitle" aria-describedby="curlNote">
-  <div class="curlHead"><h2 id="curlTitle">复制为 cURL</h2><button id="curlClose" class="icon" aria-label="关闭">✕</button></div>
-  <div id="curlPath"></div>
-  <p id="curlNote" role="status"></p>
-  <div class="curlActions">
-    <button id="curlOriginal" class="btn">复制原始请求</button>
-    <button id="curlCurrent" class="btn">复制改写后请求</button>
-  </div>
-</dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>

@@ -12,7 +12,7 @@ from contextlib import closing
 from ipaddress import IPv4Address
 from pathlib import Path
 
-from .config import Match, Profile, Rule, RuleFile, Rules, load
+from .config import SSE, Match, Profile, Rule, RuleFile, Rules, load
 from .queries import mcp_server, one, pointer
 from .store import FIELDS, Store
 
@@ -32,6 +32,9 @@ def parser():
     init.add_argument("--origin", action="append", required=True, help="精确测试源，可重复")
     init.add_argument("--only-path", action="append", metavar="/PATH",
                       help="仅抓取指定路径，可重复；其他请求透传")
+    init.add_argument("--sse-end-marker", help="单个源和路径的 SSE 业务帧结束标记，仅填 data 的值")
+    init.add_argument("--capture-bytes", type=int,
+                      help="单次正文记录上限，默认普通正文 1 MiB、SSE 4 MiB，最大 16 MiB")
     init.add_argument("--app-tag", help="调试包的 X-Appcap-App 值；独立代理可省略")
     commands.add_parser("ca", help="生成或查看本项目的 CA 公钥证书和指纹")
     web = commands.add_parser("web", help="本机只读实时抓包页面，独立于代理进程")
@@ -175,18 +178,25 @@ def run(args):
     args.state = args.state.absolute()
     if args.cmd == "init":
         mode = "passthrough" if args.only_path else "forward"
-        profile = Profile(origins=args.origin, unmatched=mode, app_tag=args.app_tag)
-        rules = Rules()
+        budget = {} if args.capture_bytes is None else {"capture_bytes": args.capture_bytes}
+        profile = Profile(origins=args.origin, unmatched=mode, app_tag=args.app_tag, **budget)
+        sse = None
+        if args.sse_end_marker is not None:
+            if len(args.origin) != 1 or len(args.only_path or []) != 1:
+                raise ValueError("--sse-end-marker 需指定一个 --origin 和一个 --only-path")
+            sse = SSE(end_marker=args.sse_end_marker)
+        rules = Rules(rules=[])
         for origin in profile.origins:
             for path in dict.fromkeys(args.only_path or []):
                 match = Match(origin=origin, path=path)
-                rules.rules.append(Rule(name=f"capture-{len(rules.rules) + 1}", match=match))
+                rules.rules.append(Rule(name=f"capture-{len(rules.rules) + 1}", match=match, sse=sse))
         files = {Path("local.profile.json"): profile, Path("local.rules.json"): rules}
         if any(p.exists() or p.is_symlink() for p in files):
             raise ValueError("local.profile.json 或 local.rules.json 已存在，未覆盖")
         for path, config in files.items():
             with path.open("x", encoding="utf-8") as file:
-                file.write(config.model_dump_json(exclude_none=True, exclude_defaults=bool(args.only_path), indent=2) + "\n")
+                # Preserve even an explicit 1 MiB cap, which also limits SSE.
+                file.write(config.model_dump_json(exclude_none=True, exclude_unset=True, indent=2) + "\n")
         emit({"ok": True, "profile": "local.profile.json", "rules": "local.rules.json"})
     elif args.cmd == "schema":
         emit((Profile if args.kind == "profile" else Rules).model_json_schema())

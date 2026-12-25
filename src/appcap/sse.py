@@ -13,6 +13,14 @@ from .queries import pointer
 
 # A CR at the end of a network read may still be followed by LF.
 LINE = re.compile(rb"\r\n|\n|\r(?!\n|\Z)")
+FRAME_BOUNDARY = re.compile(rb"[a-zA-Z][a-zA-Z0-9_-]{0,47}_(?:end|done)")
+
+
+def frame_json(raw):
+    obj = parse_json(raw.decode("utf-8"))
+    # Reject lone surrogates before serializing a replacement or storing text.
+    json.dumps(obj, ensure_ascii=False).encode()
+    return obj
 
 
 def replace_fields(value, edits):
@@ -33,8 +41,11 @@ def replace_fields(value, edits):
 class EventStream:
     """Observe without delaying any bytes. Only an explicit edit waits for a frame."""
 
-    def __init__(self, options, started, redactor, limit, encoding="identity", *, footer=None):
+    def __init__(self, options, started, redactor, limit, encoding="identity", *,
+                 footer=None, auto_footers=None):
         self.footer = footer or Footer()
+        self.marker = options.end_marker.encode() if options.end_marker else None
+        self.auto_footers = auto_footers
         self.options = options
         self.started = started
         self.redactor = redactor
@@ -49,6 +60,8 @@ class EventStream:
         self.event_start = None
         self.decoder = None
         self.modify = bool(options.replace or options.script)
+        # Only plain captures probe the first batch. Explicit SSE options take precedence.
+        self.probe = bytearray() if auto_footers is not None and not self.marker and not self.modify else None
         if encoding not in ("", "identity"):
             if self.modify:
                 self.info["edit_skipped"] = "encoded"
@@ -96,23 +109,59 @@ class EventStream:
     def _capture_footer(self):
         # Some streams append a JSON status object after the final frame.
         frames = self.info["frames"]
-        if not self.options.end_marker or not frames:
+        if not self.marker or not frames:
             return False
         last = frames[-1].get("data")
-        if not isinstance(last, dict) or last.get(self.footer.complete) is not True:
+        if not isinstance(last, dict):
             return False
         try:
-            footer = parse_json((self.event + self.line).decode("utf-8"))
-            required = {self.footer.code, self.footer.message, self.footer.trace}
-            if not isinstance(footer, dict) or not required.issubset(footer):
+            footer = frame_json(self.event + self.line)
+            if not isinstance(footer, dict):
                 return False
-            if self.footer.trace in last and last[self.footer.trace] != footer[self.footer.trace]:
-                return False
-            json.dumps(footer, ensure_ascii=False).encode()
+            if self.footer is None:
+                # Unknown schema: require a terminal flag, status code and matching identifiers.
+                if not any(v is True and (k in ("complete", "done", "finished") or k.endswith("_end"))
+                           for k, v in last.items()):
+                    return False
+                if not any(k in ("code", "errno") or k.endswith(("_code", "_no")) for k in footer):
+                    return False
+                ids = [k for k in footer if k.endswith("_id")]
+                if not ids or any(last[k] != footer[k] for k in ids if k in last):
+                    return False
+            else:
+                required = {self.footer.code, self.footer.message, self.footer.trace}
+                if last.get(self.footer.complete) is not True or not required.issubset(footer):
+                    return False
+                if self.footer.trace in last and last[self.footer.trace] != footer[self.footer.trace]:
+                    return False
             self.info["footer"] = self.redactor.clean(footer)
             return True
         except (ValueError, RecursionError):
             return False
+
+    def _probe_boundary(self, body, ms):
+        # Retain provisional per-message results if no boundary ever validates.
+        frames = self.info["frames"]
+        if frames and FRAME_BOUNDARY.fullmatch(body):
+            raw, self.probe = self.probe, None
+            try:
+                obj = frame_json(raw)
+            except (ValueError, RecursionError):
+                return
+            if not isinstance(obj, (dict, list)):
+                return
+            self.marker = body
+            self.footer = self.auto_footers.get(body.decode("ascii"))
+            self.info["auto_framed"] = True
+            self.info["first_frame_ms"] = ms
+            frames[:] = [dict(at_ms=ms, event_start=0, parts=len(frames), data=self.redactor.clean(obj))]
+        elif not frames and not body.lstrip().startswith((b"{", b"[")):
+            self.probe = None
+        elif frames and "data" in frames[0]:
+            # Two ordinary events cannot be fragments of one JSON object.
+            self.probe = None
+        else:
+            self.probe.extend(body)
 
     def _event(self, raw, ms, output):
         kind = b"message"
@@ -130,8 +179,9 @@ class EventStream:
                 (self.pending if self.parts else output).append(raw)
             return
         body = b"\n".join(values)
-        marker = self.options.end_marker
-        end = bool(marker and body == marker.encode())
+        if self.probe is not None:
+            self._probe_boundary(body, ms)
+        end = body == self.marker
         events = self.info["events"]
         if not events:
             self.info["first_event_ms"] = ms
@@ -143,7 +193,7 @@ class EventStream:
             if self.modify:
                 self.slots[len(self.pending)] = slots
                 self.pending.append(raw)
-            if marker:
+            if self.marker:
                 return
         if self.parts:
             self._frame(ms, output)
@@ -159,9 +209,7 @@ class EventStream:
         record = {"at_ms": ms, "event_start": self.event_start, "parts": len(self.parts)}
         self.info["frames"].append(record)
         try:
-            obj = parse_json(b"".join(self.parts).decode("utf-8"))
-            # Reject lone surrogates before serializing a replacement or storing text.
-            json.dumps(obj, ensure_ascii=False).encode()
+            obj = frame_json(b"".join(self.parts))
             if self.modify:
                 before = self.redactor.clean(obj)
                 changed = replace_fields(obj, self.options.replace)

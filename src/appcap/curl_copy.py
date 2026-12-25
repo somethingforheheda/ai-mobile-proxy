@@ -67,10 +67,16 @@ class CurlCopies:
             timer.cancel()
             self.size -= size
 
-    def remember(self, row, before, current):
+    @staticmethod
+    def entry_size(before, current):
         size = sum(len(r.raw_content or b"") + len(bytes(r.headers)) + len(r.url)
                    for r in (before, current) if r is not None)
-        if size > MAX_BYTES:
+        return size if size <= MAX_BYTES else None
+
+    def remember(self, row, before, current, *, size=None):
+        if size is None:
+            size = self.entry_size(before, current)
+        if size is None:
             return
         while self.rows and (len(self.rows) >= self.limit or self.size + size > MAX_BYTES):
             self.discard(next(iter(self.rows)))
@@ -121,8 +127,9 @@ def copy_status(state, session, row, variant):
             client.connect(str(state / (session + ".sock")))
             client.sendall(f"{row} {variant}\n".encode())
             reply = client.makefile("rb").read(3)
-        except FileNotFoundError:
-            return 410
+        except (FileNotFoundError, ConnectionRefusedError):
+            # The socket belongs to one proxy session. Its cache cannot survive a restart.
+            return 409
         except OSError:
             return 503
     return {b"204": 204, b"410": 410}.get(reply, 503)

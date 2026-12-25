@@ -197,9 +197,37 @@ class ProxyTest(unittest.TestCase):
         profile = json.loads((self.root / "local.profile.json").read_text())
         rules = json.loads((self.root / "local.rules.json").read_text())
         self.assertEqual(profile["unmatched"], "passthrough")
+        self.assertNotIn("capture_bytes", profile)
         self.assertEqual([r["match"]["path"] for r in rules["rules"]], ["/api/catalog", "/api/info"])
+        self.assertTrue(all("sse" not in r for r in rules["rules"]))
         self.cli("validate", "--profile", str(self.root / "local.profile.json"),
                  "--rules", str(self.root / "local.rules.json"))
+
+    def test_init_fragmented_stream(self):
+        cmd = [sys.executable, "-m", "appcap", "init", "--origin", "https://api.example.test",
+               "--sse-end-marker", "frame_done"]
+        path = ["--only-path", "/api/catalog"]
+        for extra in ([], path + ["--only-path", "/other"], path + ["--capture-bytes", "16777217"]):
+            result = subprocess.run(cmd + extra, cwd=self.root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.root / "local.profile.json").exists())
+            self.assertFalse((self.root / "local.rules.json").exists())
+        subprocess.run(cmd + path + ["--capture-bytes", "4194304"], cwd=self.root,
+                       capture_output=True, check=True)
+        profile = json.loads((self.root / "local.profile.json").read_text())
+        rules = json.loads((self.root / "local.rules.json").read_text())["rules"]
+        self.assertEqual(profile["capture_bytes"], 4194304)
+        self.assertEqual(profile["unmatched"], "passthrough")
+        self.assertEqual(rules[0]["sse"], {"end_marker": "frame_done"})
+        self.cli("validate", "--profile", str(self.root / "local.profile.json"),
+                 "--rules", str(self.root / "local.rules.json"))
+
+    def test_init_keeps_explicit_one_mib_cap(self):
+        cmd = [sys.executable, "-m", "appcap", "init", "--origin", "https://api.example.test",
+               "--only-path", "/api/catalog", "--capture-bytes", "1048576"]
+        subprocess.run(cmd, cwd=self.root, check=True, capture_output=True)
+        profile = json.loads((self.root / "local.profile.json").read_text())
+        self.assertEqual(profile["capture_bytes"], 1048576)
 
     def test_selective_http(self):
         server = self.enterContext(backend(self.root))

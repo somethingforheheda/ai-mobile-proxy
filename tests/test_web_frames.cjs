@@ -103,6 +103,7 @@ test('SSE response scopes, timing, search, copy, split view and errors', async t
   await page.click('#split');
   assert.equal(await btn('joined').count(),0);
   await page.click('#row-3');
+  assert.doesNotMatch(await page.locator('#notice').textContent(),/end_marker/);
   assert.equal(await btn('joined').count(),0);
   assert.deepEqual(await copy(),[frames[0].data,{error:'invalid_json'}]);
   await btn(1).click();
@@ -126,5 +127,18 @@ test('SSE response scopes, timing, search, copy, split view and errors', async t
   await page.fill('.controls input','last-item');
   assert.equal(await page.locator('mark.current').textContent(),'last-item');
   assert.deepEqual(await copy(),{items});
+  const fragments=Array.from({length:20},(_,i)=>({at_ms:i,parts:1,error:'invalid_json'}));
+  const messages=fragments.map(({at_ms})=>({at_ms,end:false}));
+  rows.push(flow(7,{events:messages,frames:fragments,capture_stopped:'capture_bytes'}));
+  await page.click('#row-7');
+  const warning=await page.locator('#notice').textContent();
+  assert.match(warning,/capture_bytes.*重启代理/);
+  assert.match(warning,/sse\.end_marker/);
+  assert.deepEqual(await copy(),fragments.map(()=>({error:'invalid_json'})));
+  rows.push(flow(8,{...sse,auto_framed:true,footer:{error_code:0}}));
+  await page.click('#row-8');
+  assert.match(await page.locator('#meta').textContent(),/自动拼帧/);
+  assert.equal(await page.locator('#notice').isVisible(),false);
+  assert.deepEqual(await copy(),frames.map(f=>f.data));
   assert.deepEqual(errors,[]);
 });

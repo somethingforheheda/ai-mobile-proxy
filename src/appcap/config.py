@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Iterable
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -16,7 +17,7 @@ from pydantic import (
     model_validator,
 )
 
-from .privacy import normalize, protected, sensitive
+from .privacy import Redactor, normalize, protected, sensitive
 
 Method = Literal["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
 Name = Annotated[str, Field(min_length=1, max_length=96)]
@@ -57,17 +58,26 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+def check_curl_headers(names: list[str], allowed: Iterable[str]) -> None:
+    check_headers(dict.fromkeys(names))
+    keys = {name.lower() for name in names}
+    if len(keys) != len(names) or not keys.issubset(name.lower() for name in allowed):
+        raise ValueError("curl_headers 含重复或未授权的测试头")
+
+
 class TestAccount(Model):
     device: Name
     method: Method
     path: Name
     query: dict[Name, str] = {}
     headers: dict[Name, str] = Field(min_length=1, repr=False, exclude=True)
+    curl_headers: list[Name] = []
 
     @model_validator(mode="after")
     def check(self) -> Self:
         check_path(self.path)
         check_headers(self.headers)
+        check_curl_headers(self.curl_headers, self.headers)
         if protected(self.query) or any(
             not value or normalize(name) in {"cookie", "proxyauthorization"}
             for name, value in self.headers.items()
@@ -126,6 +136,10 @@ class Profile(Model):
     capture_bytes: int = Field(default=1_048_576, ge=512, le=16_777_216)
     max_flows: int = Field(default=2000, ge=1, le=100_000)
 
+    @property
+    def sse_capture_bytes(self) -> int:
+        return self.capture_bytes if "capture_bytes" in self.model_fields_set else 4_194_304
+
     @model_validator(mode="after")
     def check(self) -> Self:
         addresses = {endpoint(x) for x in self.origins}
@@ -134,7 +148,14 @@ class Profile(Model):
         secrets = {normalize(k) for k in self.secret_names}
         if "" in secrets:
             raise ValueError("保密字段名不能为空")
+        redactor = Redactor(secrets=self.secret_names)
         for target in self.targets.values():
+            account = target.test_account
+            if account and account.curl_headers:
+                allowed = {name.lower() for name in account.curl_headers}
+                for name, value in account.headers.items():
+                    if name.lower() in allowed and (redactor.credential(name) or redactor.unsafe(value)):
+                        raise ValueError("curl_headers 不可包含凭据或保密字段")
             if target.origin not in self.origins:
                 raise ValueError("target.origin 不在 origins 中")
             if any(secret in normalize(k) for name in target.allowed_params
@@ -298,6 +319,7 @@ class Rule(Model):
     request: Request | None = None
     route: Name | None = None
     use_test_account: bool = False
+    curl_headers: list[Name] | None = None
     forward_params: list[Name] = []
     sse: SSE | None = None
     response: Response | None = None
@@ -306,6 +328,8 @@ class Rule(Model):
 
     @model_validator(mode="after")
     def check(self) -> Self:
+        if self.curl_headers is not None and not self.use_test_account:
+            raise ValueError("curl_headers 需要启用 use_test_account")
         if self.forward_params or self.use_test_account:
             if not (self.route and self.match.path and self.match.method and self.match.device):
                 raise ValueError("放行参数或测试身份必须指定目标、设备、方法和精确路径")
@@ -347,6 +371,8 @@ class Rules(Model):
                         or rule.request and user.query.keys() & rule.request.query.keys()
                     ):
                         raise ValueError("测试身份与请求范围不一致")
+                    if rule.curl_headers is not None:
+                        check_curl_headers(rule.curl_headers, user.curl_headers)
             elif rule.enabled and not rule.mock and not rule.map_local and profile.unmatched == "block":
                 raise ValueError("block 模式的启用规则必须指定 mock、map_local 或 route")
 

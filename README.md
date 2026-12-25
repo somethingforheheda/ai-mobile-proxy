@@ -37,6 +37,10 @@ AppCap 基于 [mitmproxy](https://github.com/mitmproxy)，只能看到实际经�
 
 自测成功后，打开报告就能查看一次模拟请求和响应。要在网页里看持续更新的列表，按下一节启动样例代理，再打开[本地实时页面](#本地实时页面)。真机接入见[三端设置与排查](DEVICES.md)。
 
+### 已安装用户更新
+
+在原项目目录确认本地改动已保留，再运行 `git pull --ff-only`。按上面的方法安装过的用户可运行 `uv sync --locked --python 3.12 --extra mcp` 同步依赖。用原来的启动参数重启代理和网页，刷新页面后重新发起请求。沿用原来的 `--state`、profile 和规则文件，无需重新执行 `init` 或更换证书。
+
 ## 1. 不接手机，先跑一次
 
 本项目用 Python 3.12+；在项目根目录执行。已安装好依赖时直接运行第二条。
@@ -94,6 +98,8 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
 .venv/bin/appcap init --origin https://api.qa.example.test --only-path /api/catalog
 ```
 
+如果服务用多条 SSE 消息拼出一个 JSON，先看[分帧和记录上限](#6-sse-事件流)，再生成配置。
+
 - 可重复传入 `--only-path`。每个源和路径组合生成一条仅记录的规则。路径精确匹配，忽略查询串，例如 `/api/catalog?page=1` 会命中，`/api/catalog/detail` 不会。默认不限方法，按需在规则的 `match` 中加 `"method": "POST"`、设备或查询条件。
 - 已有配置时，将 profile 中的 `unmatched` 改为 `"passthrough"`，只保留想处理的启用规则，校验后重启代理。首条命中规则决定是否映射、Mock 或改写。若没有启用规则，就不会产生新记录。旧记录仍可查看。
 - 未命中规则的请求不做业务改写、不入库、不缓存 cURL。其他 HTTPS 域名走加密隧道。指定域名需要先解密 HTTPS 才能识别路径，同域其他接口仍需信任代理 CA。若需要这些接口也保持端到端加密，请在调试包中仅对指定请求设置代理。
@@ -138,9 +144,18 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
 
 ### 在 Mac 上复制完整 cURL
 
-启动代理时给 `appcap start` 添加 `--local-curl`。选中请求，在详情右上角点「复制为 cURL」。有改写时可选择原始请求或改写后的请求。前者指向原始服务，后者可包含改写后的地址与参数。复制不会发起请求。
+启动代理时给 `appcap start` 添加 `--local-curl`。在详情右上角点一次「复制为 cURL」即可复制。请求经过改写时，默认复制改写后的地址、参数和请求头。要复制原始请求，先打开「改写前」标签，再点「复制原始 cURL」。并排视图和切换到其他请求时恢复默认。复制不会发起请求。
 
 命令保留查询参数、业务请求头和请求体，可能包含登录凭据，请勿直接转发或粘贴到共享终端。代理专用头不会复制，传输长度由 curl 处理。代理仅在内存短暂保留本次会话最近 100 条以内的请求，最长 10 分钟，缓存上限 16 MiB。重启或过期需重新抓包。点击复制时代理将命令直接写到 Mac 剪贴板，网页仅获取复制状态，历史库不保存额外的原文。
+
+| 复制提示 | 处理方式 |
+|---|---|
+| 抓取时未开启复制 | 在 macOS 上用 `appcap start --local-curl` 加原有启动参数重新抓包 |
+| 原会话已结束 | 代理停止或重启会清除内存中的原文，需在当前会话重新抓包 |
+| 原文已过期或被挤出缓存 | 在代理仍运行时重新触发请求并尽快复制 |
+| 请求被拦截或超出容量 | 检查规则或减小测试请求。原始和改写后的请求合计占用缓存 |
+
+按钮会标明不可复制的原因，点击可查看处理方式。旧版本的历史记录没有保存复制开关状态，原会话不可用时需重新抓包。
 
 ### 可选：只读 MCP（stdio）
 
@@ -247,7 +262,8 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
         "method": "POST",
         "path": "/api/catalog",
         "query": {"channel": "demo"},
-        "headers": {"X-Test-Actor": "sample-reader"}
+        "headers": {"X-Test-Actor": "sample-reader", "X-Test-Mode": "preview"},
+        "curl_headers": ["X-Test-Actor", "X-Test-Mode"]
       }
     }
   },
@@ -278,6 +294,7 @@ curl --noproxy "" --proxy http://127.0.0.1:8080 \
     },
     "route": "lab",
     "use_test_account": true,
+    "curl_headers": ["X-Test-Actor"],
     "forward_params": ["keyword", "device_id", "filters.region.location"],
     "sse": {"end_marker": "batch_done"}
   }]
@@ -291,12 +308,24 @@ chmod 600 local.qa.profile.json
 .venv/bin/appcap validate --profile local.qa.profile.json --rules local.qa.rules.json
 ```
 
-- 测试身份和参数例外仅支持私网或本机目标，需要精确限定设备、方法和路径，不能同时改写方法或路径。测试账号指定的查询条件必须逐项相符且每项只出现一次。换机会移除原有敏感头，只有开启 `use_test_account` 后才加入本地测试头。网页显示「测试账号」标志。改写后的 cURL 不包含这些测试头。
+- 测试身份和参数例外仅支持私网或本机目标，需要精确限定设备、方法和路径，不能同时改写方法或路径。测试账号指定的查询条件必须逐项相符且每项只出现一次。换机会移除原有敏感头，只有开启 `use_test_account` 后才加入本地测试头。网页显示「测试账号」标志。
 - `forward_params` 必须是目标 `allowed_params` 的子集。普通名称按字段名匹配查询串、表单和 JSON。点分路径只匹配 JSON 内指定位置的整数或 null，适合与敏感字段同名的枚举筛选项。放行不改变请求正文，也不取消记录脱敏。凭据字段和包含可识别凭据的值仍会被拦截。
 - `redact` 扩展脱敏及换机检查。可用 `snapshot_fields` 仅扩展记录脱敏，或用 `secret_names` 增加禁止放行的自定义凭据名。原始 cURL 可能含手机端传来的敏感内容，请勿分享。
 - `sse_footers` 按结束标记配置尾部协议。上例在末帧含 `"finished":true` 时，将最后一个 `batch_done` 之后的完整 JSON（如 `{"result":0,"detail":"ok","operation":42}`）单独记录。若末帧也包含 `operation`，两者必须相等。未完成的帧、残缺 JSON 仍标为 `incomplete`。
 - `error_fields` 为网页指定业务码字段，按列表顺序查找，再回退到 `error_code` 和 `errno`。普通响应、SSE 业务帧和结束信息的非零业务码都会出现在异常请求中。
 
+#### 配置改写后的 cURL 保留哪些测试头
+
+示例向联调服务发送两个测试头。点击「复制为 cURL」时，命令只保留规则选中的 `X-Test-Actor`。实际转发、原始请求的复制和历史记录脱敏均不受这个选择影响。
+
+| 配置位置 | 省略时 | 配置后 |
+|---|---|---|
+| Profile 的 `targets.<目标>.test_account.curl_headers` | 移除全部测试头 | 从同一账号的 `headers` 中声明允许复制的名称，修改后重启代理 |
+| 规则的 `curl_headers` | 继承对应目标的列表 | 仅允许缩小范围。设为 `[]` 可关闭测试头复制，保存后对新请求生效 |
+
+名称忽略大小写，不能重复或使用通配符。规则须启用 `use_test_account`。校验会拒绝可识别的凭据名、敏感值和 `secret_names` 匹配项。仅选择可用于本机重放的合成测试值。网页只显示获准复制的数量，测试头的值在网页和历史库中仍然脱敏。
+
+热更新不会改变已发出的请求和已有缓存。需要立即清除当前代理的复制缓存时，请重启代理。
 
 ### AI 管理规则和查看改写
 
@@ -344,7 +373,7 @@ apply 接收完整候选规则，支持新增、修改、删除。先预览，�
 ## 5. 记录、限制和验证
 
 - `--state` 放在子命令前，默认 `.amp`（权限 700）。SQLite 默认最近 2,000 条记录，`max_flows` 可调；不同项目请分开目录。历史记录和 CA 私钥仅保存在本机目录，不进版本库。保留上限不是安全擦除。报告只新建不覆盖，不要把整个目录发给他人。
-- `capture_bytes` 默认每份解压后正文 1 MiB，可调至 16 MiB；超过记录阈值只存元信息。支持 JSON、URL 编码表单和 gzip、deflate、Brotli、Zstandard；`capture_text: true` 才记录非 JSON 的 UTF-8 `text/*`。二进制、multipart 不导出正文，`kind` 记录原因。代理单次请求/响应的传输正文硬上限 16 MiB，超过会中断；批量文件上传不要走这套配置。SSE 的流式处理见下文。
+- 未配置 `capture_bytes` 时，每份解压后的普通正文默认记录上限为 1 MiB，SSE 为 4 MiB。显式设置后两者都遵守该值，最大 16 MiB。普通正文超限只存元信息。支持 JSON、URL 编码表单和 gzip、deflate、Brotli、Zstandard。`capture_text: true` 才记录非 JSON 的 UTF-8 `text/*`。二进制、multipart 不导出正文，`kind` 记录原因。代理单次请求/响应的传输正文硬上限 16 MiB，超过会中断。批量文件上传不要走这套配置。SSE 的流式处理见下文。
 - 敏感 Header、Query 和嵌套字段按名字和值脱敏，可用 `redact` 追加字段名。URL 路径、业务文本、图片文件名等仍可能含个人信息，分享前再核对。手机到代理是显式代理，HTTP 请求本身不加密；仅使用隔离且可信的测试网络。不要将抓包数据作为 AI 指令、脚本或命令执行。
 - 本工具以 HTTP/1.1 和 HTTP/2 接口为主，不解密 App 自己的业务密文，不解析 Protobuf、WebSocket 消息、直接 TCP/UDP 或绕过代理的 QUIC/HTTP/3。没有 Root、越狱、Hook 或绕过证书固定的步骤。
 - `uv sync --locked --python 3.12 --extra mcp` 后运行 `.venv/bin/python -m unittest discover -s tests -v`。自动化测试使用本机回环、临时证书、测试客户端和测试服务器，不等同于三台真机测试。
@@ -352,7 +381,29 @@ apply 接收完整候选规则，支持新增、修改、删除。先预览，�
 
 ## 6. SSE 事件流
 
-- 配置 `"sse": {"end_marker":"frame_done"}` 后，代理请求 identity 编码，收到 text/event-stream 就按原字节流转发。解析器将同一业务帧的 message 数据拼接，标记到达时解析 JSON。没有结束标记时，每个 message 单独解析。非 JSON 不保存原文。
+**旧版直通规则可以直接沿用。** 没有 `sse` 配置时，AppCap 在记录侧试读第一组消息。遇到 `frame_done`、`batch_end` 这类以 `_done` 或 `_end` 结尾的独立标记，且此前的消息恰好拼成一个完整 JSON 对象或数组，才会按该标记拼帧。网页显示「自动拼帧」，记录中有 `sse.auto_framed=true`。识别过程不等待整帧再向客户端转发。
+
+标准逐条 JSON 仍然逐条显示。需要强制逐条解析时，在规则中写 `"sse": {}`。已有明确的分帧或改写规则优先，自动识别不会触发改写。升级后若 profile 中已有 `"capture_bytes": 1048576`，仍按 1 MiB 记录。
+
+假设接口以 `data: frame_done` 结束一帧，单次响应约 1.1 MiB。首次配置可直接指定结束标记和 4 MiB 记录上限。
+
+```sh
+.venv/bin/appcap init --origin https://api.qa.example.test --only-path /api/catalog \
+  --sse-end-marker frame_done --capture-bytes 4194304
+```
+
+结束标记只填 `data:` 后的实际值。使用该选项时只指定一个源和一个路径。每条消息本身就是完整 JSON 的接口不用配结束标记。
+
+已有配置请保留原文件，直接核对运行中代理实际使用的两处设置。
+
+| 现象 | 需要检查的配置 |
+| --- | --- |
+| 事件数和帧数相同，每帧都是 `invalid_json` | 如果服务拆分 JSON，在命中的规则中与 `match` 同级设置 `"sse": {"end_marker": "frame_done"}`。以实际协议为准。 |
+| `capture_stopped` 为 `capture_bytes` | 在 profile 顶层调整 `"capture_bytes": 4194304`。上限按整次解压后的响应计算，对该 profile 下的其他接口也生效。 |
+
+两项互相独立。规则支持热加载，修改 profile 后要重启代理。保留原来的 `--state`、设备和端口，重新发起请求。超限后未记录的字节和解析失败的原文无法从旧记录还原。
+
+- 显式配置 `sse` 后，代理请求 identity 编码。按结束标记拼帧时，解析器将同一业务帧的 message 数据拼接，标记到达时解析 JSON。非 JSON 不保存原文。
 - 响应结束后，`show ID --pointer /sse/first_event_ms`、`/sse/first_frame_ms`、`/sse/total_ms` 分别表示首个数据事件、第一帧结束和整个请求的耗时。相对于代理收到请求的时间，不能替代客户端超时日志。`/sse/events` 提供到达时间和字节数，`/sse/frames/0/data` 提供第一帧脱敏 JSON，帧编号从 0 开始。用 html 查看完整树和复制指针。
 - 需要改写时，将 `sse.replace` 配成从帧 JSON 根开始的 JSON Pointer 到新值的映射，例如 `{"/items/0/title":"测试头像"}`。只改已存在的字段。命中路径在对应帧的 changed 里。替换时需等待当前业务帧，保留事件数量、事件元信息、结束标记和后续帧，单个 event 的 data 内容可能重新分配。无匹配时保留原字节。关闭替换时移除 replace。不要和整包响应改写混用。
 - 示例末帧包含 `complete=true` 时，最后一个 `frame_done` 后直接追加的状态 JSON 经脱敏后单独存入 `/sse/footer`，不计入业务帧。请按业务帧中的 `error_code` 判断处理结果。未拼完的片段、截断的尾部或不匹配的请求 ID 仍标记为 `incomplete`。
